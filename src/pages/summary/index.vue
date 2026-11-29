@@ -2,10 +2,10 @@
 import Icon from '@/components/Icon.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import ModalMask from '@/components/ModalMask.vue';
-import { addSummary, appendOpToLatestLeaf, deleteLeafAt, deleteSummary, deleteSummarySubtrees, editLeafAt, editPlan, editSummary, invalidateSummaryAncestors } from '@/memory/apply';
+import { addSummary, appendOpToLatestLeaf, deleteLeafAt, deleteSummary, deleteSummarySubtrees, editLeafAt, editPlan, editSummary, invalidateSummaryAncestors, getLeaf, leafValid } from '@/memory/apply';
 import { apiSettings } from '@/api/settings';
 import { batchBackfill, batchState, cancelBatchBackfill, cancelCurrentSummary, engineState, floorBackfillState, isAiFloor, resummarizeNow, setFloorOmit, setFloorsOmit, summarizeFloor, summarizeSelected, syncHiddenNow } from '@/memory/engine';
-import { estimateInjectionTokenBreakdown, refreshInjection, selectViewNodes, type ViewNode } from '@/memory/inject';
+import { estimateInjectionTokenBreakdown, refreshInjection, selectViewNodes, selectHistoryNodesBefore, renderHistoryNodes, type ViewNode } from '@/memory/inject';
 import { compactTimeLabel, formatRange, splitTimeLabel } from '@/memory/timeTag';
 import { relativeTimeLabel, weekdayLabel } from '@/memory/timeRel';
 import { derivedMeta, memory, recomputeDerived } from '@/memory/store';
@@ -845,14 +845,42 @@ async function copySummary(row: SummaryRow) {
   await copyText(row.text);
 }
 
+const copyMode = ref<'merged' | 'recent'>('merged');
+const copyRecentFloors = ref(10);
+function selectedCopyText(): string {
+  const chat = getContext()?.chat ?? [];
+  if (copyMode.value === 'merged') {
+    // 与历史注入相同的去重压缩规则，同时纳入尚未隐藏的近期有效摘要。
+    return renderHistoryNodes(selectHistoryNodesBefore(memory.summaries, chat, chat.length));
+  }
+  const count = Number(copyRecentFloors.value);
+  if (!Number.isInteger(count) || count < 1) {
+    toast('请输入大于 0 的整数楼数', 'error');
+    return '';
+  }
+  const start = Math.max(0, chat.length - count);
+  return chat.flatMap((message, floor) => {
+    if (floor < start || message.extra?.bbs_omit || !leafValid(message)) return [];
+    const leaf = getLeaf(message);
+    return leaf?.text?.trim() ? [`#${floor} · 单楼摘要\n${leaf.text}`] : [];
+  }).join('\n\n');
+}
 async function copyAllSummaries() {
-  const rows = [...byId.value.values()].map(n => toRow(n, byId.value))
-    .sort((a, b) => a.floorLo - b.floorLo || a.level - b.level || a.floorHi - b.floorHi);
-  if (!rows.length) return;
-  await copyText(rows.map(r => {
-    const label = [floorLabel(r), r.kind === 'leaf' ? '单楼摘要' : levelLabel(r.level, r.imported), rowTime(r), r.omitted ? '不计入记忆' : ''].filter(Boolean).join(' · ');
-    return `${label}\n${r.text}`;
-  }).join('\n\n'));
+  const text = selectedCopyText();
+  if (!text) { toast('所选范围没有可复制的有效摘要', 'info'); return; }
+  await copyText(text);
+}
+function downloadSummaries() {
+  const text = selectedCopyText();
+  if (!text) { toast('所选范围没有可导出的有效摘要', 'info'); return; }
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = copyMode.value === 'merged' ? '柏宝书-组合历史.txt' : `柏宝书-最近${copyRecentFloors.value}楼摘要.txt`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 // 注入递归卡片(SummaryNode)所需的状态、helper 与动作,免逐层 props 透传
@@ -866,9 +894,15 @@ provide(SUMMARY_CTX, {
 <template>
   <section class="bbs-page">
     <div class="bbs-copy-all-bar">
-      <button class="bbs-btn" type="button" :disabled="!byId.size" title="复制全部摘要与各级总结，包含折叠内容" @click="copyAllSummaries">
-        <Icon name="copy" /> 一键复制所有摘要
+      <select v-model="copyMode" class="bbs-input" aria-label="批量复制范围">
+        <option value="merged">组合历史（总结＋近期摘要）</option>
+        <option value="recent">最近 N 楼的单楼摘要</option>
+      </select>
+      <label v-if="copyMode === 'recent'">最近 <input v-model.number="copyRecentFloors" class="bbs-input" type="number" min="1" step="1" style="width: 72px" aria-label="最近楼数" /> 楼（含用户楼）</label>
+      <button class="bbs-btn" type="button" :disabled="!byId.size" title="按所选范围复制，跳过番外与失效摘要" @click="copyAllSummaries">
+        <Icon name="copy" /> 复制
       </button>
+      <button class="bbs-btn" type="button" :disabled="!byId.size" @click="downloadSummaries">导出 TXT</button>
     </div>
     <!-- ===== 眼下局势卡:当前场面快照(覆盖型;省略=不动,清空=落幕) ===== -->
     <div class="bbs-fold-section">
@@ -1537,6 +1571,9 @@ provide(SUMMARY_CTX, {
 <style scoped>
 .bbs-copy-all-bar {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   justify-content: flex-end;
   margin-bottom: 14px;
 }
