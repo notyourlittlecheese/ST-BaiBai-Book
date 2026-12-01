@@ -7,6 +7,7 @@ type LifeDetailUpdate = NonNullable<LifeDetailsDelta['update']>[number];
 export interface MergeLifeDetailsOptions {
   /** 当前目标叶子 id，用于识别该叶子 add 数组生成的稳定 id。 */
   leafId?: string;
+  addOffset?: number;
   /** 重放到目标叶子之前的生活档案，用于恢复更早叶子中被本叶删除的同文案条目。 */
   existingDetails?: MemLifeDetail[];
 }
@@ -22,11 +23,11 @@ function upsertUpdate(out: LifeDetailsDelta, update: LifeDetailUpdate): void {
   else updates.push(update);
 }
 
-function sameLeafAddIndex(id: string, leafId?: string): number | null {
+function sameLeafAddIndex(id: string, leafId?: string, offset = 0): number | null {
   if (!leafId) return null;
   const prefix = `detail:${leafId}#`;
   if (!id.startsWith(prefix)) return null;
-  const index = Number(id.slice(prefix.length));
+  const index = Number(id.slice(prefix.length)) - offset;
   return Number.isInteger(index) && index >= 0 ? index : null;
 }
 
@@ -35,7 +36,7 @@ function effectiveRemovedText(
   id: string,
   options: MergeLifeDetailsOptions,
 ): string | undefined {
-  const sameLeafIndex = sameLeafAddIndex(id, options.leafId);
+  const sameLeafIndex = sameLeafAddIndex(id, options.leafId, options.addOffset);
   const base = sameLeafIndex === null
     ? options.existingDetails?.find(detail => detail.id === id)?.text
     : out.add?.[sameLeafIndex]?.text;
@@ -60,7 +61,7 @@ function reviveRemovedDetail(
   out.archive = out.archive?.filter(existing => existing !== id);
   if (!out.archive?.length) delete out.archive;
 
-  const sameLeafIndex = sameLeafAddIndex(id, options.leafId);
+  const sameLeafIndex = sameLeafAddIndex(id, options.leafId, options.addOffset);
   if (sameLeafIndex !== null && out.add?.[sameLeafIndex]) {
     // 原条目由本叶 add 产生：原位替换，稳定 id 与后续 add 序号都不变。
     out.add[sameLeafIndex] = add;
@@ -92,6 +93,8 @@ export function mergeLifeDetailsOp(
   options: MergeLifeDetailsOptions = {},
 ): boolean {
   if (!incoming) return false;
+  options = { ...options, addOffset: target.curatedOffsets?.lifeDetails ?? 0,
+    existingDetails: target.curatedState?.lifeDetails ?? options.existingDetails };
   const hasOps = !!(
     incoming.add?.length
     || incoming.update?.length

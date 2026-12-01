@@ -628,6 +628,10 @@ export interface SummaryDelta {
  * AI 永远不产这些内部 op;它们只在 UI 手动改动时写入。
  */
 export interface StoredDelta {
+  /** 用户确认的当前档案整理快照；之后的增量继续在此基础上更新。 */
+  curatedState?: Pick<BaibaiMemory, 'state' | 'protagonist' | 'items' | 'plans' | 'scenes' | 'npcs' | 'itemLog' | 'lifeDetails' | 'vars'>;
+  /** Preserve stable add indices when a curation checkpoint replaces previous ops. */
+  curatedOffsets?: { plans: number; lifeDetails: number };
   time?: string;
   location?: string;
   /** 覆盖型:当前所在的已记录场景节点完整路径(由粗到细);权威定位 */

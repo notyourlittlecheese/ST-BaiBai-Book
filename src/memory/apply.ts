@@ -1127,6 +1127,13 @@ export function finalizeVarOps(raw: unknown): VarOp[] {
 }
 
 function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: string; createdAt: number; time: string }): void {
+  const offsets = d.curatedOffsets;
+  if (d.curatedState) {
+    const snapshot = JSON.parse(JSON.stringify(d.curatedState));
+    for (const key of ['state', 'protagonist', 'items', 'plans', 'scenes', 'npcs', 'itemLog', 'lifeDetails', 'vars'] as const) {
+      (mem as any)[key] = snapshot[key];
+    }
+  }
   const t = leaf.createdAt;
   const logTime = leaf.time;
   const log = (kind: ItemLogEntry['kind'], name: string, from?: number, to?: number): void => {
@@ -1317,7 +1324,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
   if (d.plans) {
     (d.plans.add ?? []).forEach((add, addIdx) => {
       if (!add?.content?.trim()) return;
-      const id = planId(leaf.id, addIdx);
+      const id = planId(leaf.id, addIdx + (offsets?.plans ?? 0));
       if (mem.plans.some(p => p.id === id)) return; // 同叶子重放幂等
       const plan: MemPlan = {
         id,
@@ -1371,7 +1378,7 @@ function applyStoredDeltaTo(mem: BaibaiMemory, d: StoredDelta, leaf: { id: strin
         return;
       }
       mem.lifeDetails.push({
-        id: detailId(leaf.id, i),
+        id: detailId(leaf.id, i + (offsets?.lifeDetails ?? 0)),
         text,
         topics: (add.topics ?? []).slice(0, 3),
         anchors: (add.anchors ?? []).slice(0, 5),
@@ -2184,6 +2191,18 @@ export function editPlan(
   planIdStr: string,
   patch: { content?: string; createdTime?: string; targetTime?: string },
 ): boolean {
+  const currentChat = getContext()?.chat ?? [];
+  for (let i = currentChat.length - 1; i >= 0; i--) {
+    if (!leafValid(currentChat[i]) || currentChat[i].extra?.bbs_omit) continue;
+    const snapshot = getLeaf(currentChat[i])?.delta?.curatedState;
+    if (!snapshot) continue;
+    const plan = snapshot.plans.find(p => p.id === planIdStr);
+    if (!plan) break;
+    if (patch.content !== undefined) plan.content = patch.content.trim();
+    if (patch.createdTime !== undefined) plan.createdTime = patch.createdTime.trim() || undefined;
+    if (patch.targetTime !== undefined) plan.targetTime = patch.targetTime.trim() || undefined;
+    recomputeDerived(); scheduleLeafFlush(); return true;
+  }
   const m = planIdStr.match(/^plan:(.+)#(\d+)$/);
   if (!m) return false;
   const leafId = m[1];
@@ -2202,7 +2221,7 @@ export function editPlan(
   }
   if (index < 0) return false;
   const leaf = getLeaf(chat[index])!;
-  const add = leaf.delta?.plans?.add?.[addIdx];
+  const add = leaf.delta?.plans?.add?.[addIdx - (leaf.delta?.curatedOffsets?.plans ?? 0)];
   if (!add) return false;
 
   if (typeof patch.content === 'string') add.content = patch.content.trim();

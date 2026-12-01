@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import Icon from '@/components/Icon.vue';
 import FloorPanel from '@/components/FloorPanel.vue';
 import MemoryTree from '@/components/MemoryTree.vue';
+import MemoryCuration from '@/components/MemoryCuration.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { memory, derivedMeta } from '@/memory/store';
@@ -96,6 +97,7 @@ function save() {
 <template>
   <section class="bbs-page bbs-inspection">
     <h2 class="bbs-title">记忆检查</h2>
+    <MemoryCuration />
     <div class="bbs-inspection-tabs" role="tablist">
       <button v-for="t in tabs" :key="t.id" type="button" role="tab" :aria-selected="tab === t.id" :class="{ active: tab === t.id }" @click="tab = t.id">{{ t.label }}</button>
     </div>
