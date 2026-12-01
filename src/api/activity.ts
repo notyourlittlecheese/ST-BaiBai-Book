@@ -8,6 +8,7 @@ export interface ApiActivity {
   channel: string;
   model: string;
   responseModel?: string;
+  outcome?: string;
   at: number;
   duration: number;
   status: '进行中' | '成功' | '失败' | '已取消';

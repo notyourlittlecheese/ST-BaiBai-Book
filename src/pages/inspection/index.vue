@@ -134,9 +134,9 @@ function save() {
       <p v-else>尚无本聊天的注入快照。</p>
     </template>
     <template v-else>
-      <p class="bbs-field-hint">最近 100 次插件请求；模型为请求名称。成功表示收到响应，摘要是否可用仍以解析结果为准。仅本次会话保存。</p>
+      <p class="bbs-field-hint">最近 100 次插件请求；返回响应、解析结果与写入结果分别记录。只有“摘要已写入”表示已生成楼层摘要。仅本次会话保存。</p>
       <article v-for="call in calls" :key="call.id" class="bbs-inspection-record">
-        <strong>{{ call.task }} · {{ call.status === '成功' ? '接口返回成功' : call.status }}</strong>
+        <strong :class="{ 'bbs-call-failed': call.status === '失败' }">{{ call.task }} · {{ call.outcome || (call.status === '成功' ? '已收到响应（未确认处理结果）' : call.status) }}</strong>
         <div>{{ call.channel }} · {{ call.model }}</div>
         <div v-if="call.responseModel">接口返回模型：{{ call.responseModel }}</div>
         <small>{{ new Date(call.at).toLocaleTimeString() }} · {{ (call.duration / 1000).toFixed(1) }} 秒</small>
@@ -160,6 +160,7 @@ function save() {
 .bbs-inspection-tabs button { flex: 1; min-width: 64px; padding: 9px 4px; background: transparent; border: 0; color: var(--bbs-ink-soft); cursor: pointer; }
 .bbs-inspection-tabs .active { color: var(--bbs-accent); border-bottom: 2px solid var(--bbs-accent); }
 .bbs-inspection-record { padding: 14px 0; border-bottom: 1px solid var(--bbs-line); overflow-wrap: anywhere; }
+.bbs-call-failed { color: var(--bbs-danger, #b35b7b); }
 .bbs-inspection-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
 .bbs-inspection-text, pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.6; }
 details { margin: 12px 0; min-width: 0; }

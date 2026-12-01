@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/memory/vector', () => ({ scheduleVectorIndex: vi.fn() }));
-import { handleGenerationIntercept, cancelCurrentSummary } from './engine';
+import { handleGenerationIntercept, cancelCurrentSummary, omitHiddenTail, batchBackfill } from './engine';
 import { apiSettings } from '@/api/settings';
 import { memory, recomputeDerived } from './store';
 import { getLeaf } from './apply';
@@ -44,12 +44,35 @@ describe('real automatic summary pipeline', () => {
   });
   it('invalid JSON blocks generation and leaves the floor pending', async () => {
     const ctx = setup();
+    apiSettings.summaryMaxRetries = 3;
     ctx.generateRaw.mockResolvedValue('not JSON');
     const abort = vi.fn();
     expect(await handleGenerationIntercept('normal', abort)).toBe(true);
     expect(abort).toHaveBeenCalledWith(true);
     expect(getLeaf(ctx.chat[2])).toBeUndefined();
     expect(ctx.generateRaw).toHaveBeenCalledTimes(1);
+    expect(apiActivity[0].status).toBe('失败');
+    expect(apiActivity[0].outcome).toContain('解析失败');
+  });
+  it('hidden unsummarized tail is omitted without removing valid history', async () => {
+    const ctx = setup();
+    ctx.chat[0].is_system = true;
+    ctx.chat[2].is_system = true;
+    omitHiddenTail(ctx.chat);
+    expect(ctx.chat[2].extra.bbs_omit).toBe(true);
+    expect(ctx.chat[0].extra.bbs_omit).toBeUndefined();
+    ctx.chat[2].is_system = false;
+    expect(await handleGenerationIntercept('normal', vi.fn())).toBe(false);
+    expect(ctx.generateRaw).not.toHaveBeenCalled();
+  });
+  it('batch parse failure stops without paid single-floor fallback', async () => {
+    const ctx = setup();
+    apiSettings.summaryMaxRetries = 2;
+    ctx.generateRaw.mockResolvedValue('not JSON');
+    const result = await batchBackfill({ floors: [2] });
+    expect(result.done).toBe(0);
+    expect(ctx.generateRaw).toHaveBeenCalledTimes(1);
+    expect(apiActivity[0].status).toBe('失败');
   });
   it('range batch writes full per-floor states in one request', async () => {
     const ctx = setup('range');

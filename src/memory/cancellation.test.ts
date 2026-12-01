@@ -16,6 +16,7 @@ function harness() {
     const engineState = { running: false, cancelling: false, lastError: '' };
     const floorBackfillState = { running: false, floor: null, chatId: '' };
     const apiSettings = { summaryMaxRetries: 2 };
+    const activityByMessages = new WeakMap();
     const getContext = () => ({ getCurrentChatId: () => 'test' });
     const requests = [];
     function runSummaryInner(floor, options) {

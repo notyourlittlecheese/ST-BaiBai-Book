@@ -116,6 +116,14 @@ function addChannel(scope: ChannelScope = 'api') {
   editingId.value = null; // null = 新建,完成时 push
   editingChannel.value = newChannel(); // 草稿,尚未进 apiSettings
 }
+function reuseChannel(event: Event) {
+  const id = (event.target as HTMLSelectElement).value;
+  const source = channelsOf(editingScope.value).find(c => c.id === id);
+  if (!source || !editingChannel.value) return;
+  const newId = editingChannel.value.id;
+  editingChannel.value = { ...cloneChannel(source), id: newId, name: source.name + ' · 新模型', model: '' };
+  modelQuery.value = ''; showKey.value = false;
+}
 function openChannel(id: string, scope: ChannelScope = 'api') {
   const src = channelsOf(scope).find(c => c.id === id);
   if (!src) return;
@@ -1783,6 +1791,14 @@ function exportPublicApiDocument() {
           <span class="bbs-modal-title">编辑渠道</span>
           <button class="bbs-icon-mini" type="button" title="关闭" @click="closeChannel"><Icon name="close" /></button>
         </header>
+
+        <label v-if="editingId === null" class="bbs-modal-field">
+          <span class="bbs-modal-label">复用已有渠道配置，再选择模型</span>
+          <select class="bbs-input" @change="reuseChannel">
+            <option value="">不复用</option>
+            <option v-for="channel in channelsOf(editingScope)" :key="channel.id" :value="channel.id">{{ channel.name }} · {{ channel.model }}</option>
+          </select>
+        </label>
 
         <label class="bbs-modal-field">
           <span class="bbs-modal-label">渠道名</span>

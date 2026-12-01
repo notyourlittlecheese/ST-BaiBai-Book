@@ -26,7 +26,7 @@ function setup(mode: 'strict' | 'count' | 'range' = 'strict') {
     const floorBackfillState = { running: false, floor: null, chatId: '' };
     const engineActiveHere = () => true, apiSettings = { autoSummaryEnabled: true };
     const getContext = () => state.ctx;
-    const normalizeBacklogNotices = () => {}, toast = () => {};
+    const normalizeBacklogNotices = () => {}, omitHiddenTail = () => {}, toast = () => {};
     const shouldSkipLastAiForGeneration = (_, type) => type === 'regenerate' || type === 'swipe';
     const prevAiFloor = (_, skip) => skip ? 0 : 1;
     const pendingAiFloors = () => state.pending;

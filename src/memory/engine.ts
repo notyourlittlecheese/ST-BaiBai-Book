@@ -18,7 +18,7 @@ import { clearRecallInjection } from './vector/recall';
 import { reactive, watch } from 'vue';
 import { getSummaryPolicy } from './schedule';
 import { planAutomaticSummary } from './summaryPolicy';
-import { traceApi, mainApiIdentity } from '@/api/activity';
+import { traceApi, mainApiIdentity, type ApiActivity } from '@/api/activity';
 import { anchors, anchorPrompt, receiveAnchors, parseAnchorProposal, sources as anchorSources, syncAnchors, type Data } from './anchors';
 import { replay as replayAnchors, type Proposal as AnchorProposal } from './anchors/model';
 import { beginAnchorBatch, endAnchorBatch, activeSources as anchorActiveSources } from './anchors';
@@ -688,6 +688,7 @@ export async function handleGenerationIntercept(
   const chat = ctx.chat ?? [];
   const chatId = ctx.getCurrentChatId() ?? '';
   normalizeBacklogNotices(chat);
+  omitHiddenTail(chat);
   const skip = type === 'continue' || shouldSkipLastAiForGeneration(chat, type);
   const ceiling = prevAiFloor(chat, skip);
   const pending = pendingAiFloors(chat).filter(f => f <= ceiling && !manuallyHiddenAi(chat[f]));
@@ -1022,6 +1023,30 @@ function manuallyHiddenAi(m: STMessage | undefined): boolean {
   return isRealAiReply(m) && m?.is_system === true && m.extra?.bbs_hidden !== true;
 }
 
+/** 仅排除最新连续隐藏、尚无有效摘要的 AI 楼，已有历史摘要继续保留。 */
+export function omitHiddenTail(chat: STMessage[]): void {
+  if (!engineActiveHere()) return;
+  let changed = false;
+  for (let i = chat.length - 1; i >= 0; i--) {
+    const m = chat[i];
+    if (!isRealAiReply(m)) continue;
+    if (m.extra?.bbs_omit) continue;
+    if (!manuallyHiddenAi(m) || leafValid(m)) break;
+    m.extra = { ...(m.extra ?? {}), bbs_omit: true };
+    for (let j = i - 1; j >= 0 && chat[j]?.is_user; j--) {
+      const input = chat[j];
+      if (input.is_system && !input.extra?.bbs_hidden && !leafValid(input)) {
+        input.extra = { ...(input.extra ?? {}), bbs_omit: true };
+      }
+    }
+    changed = true;
+  }
+  if (changed) {
+    recomputeDerived(); refreshInjection(); scheduleLeafFlush();
+    invalidateRecallCache(); scheduleVectorIndex();
+  }
+}
+
 /** 末尾连续 AI 楼若是用户手动隐藏的,视作未定稿,自动摘要不碰它们。 */
 function manuallyHiddenTailAi(chat: STMessage[], floor: number): boolean {
   if (floor < 0) return false;
@@ -1155,6 +1180,7 @@ async function syncWindowHiddenState(chat: STMessage[]): Promise<void> {
  * 主 API 也不可用(ST 无 generateRaw)时返回 error,调用方据此早退并写 lastError。
  */
 type SummarySender = { send: (messages: ChatMsg[], signal?: AbortSignal) => Promise<string>; label: string };
+const activityByMessages = new WeakMap<ChatMsg[], ApiActivity>();
 
 function resolveSender(task: TaskType, activityLabel = task === 'summary' ? '摘要' : '总结'): SummarySender | { error: string } {
   const channels = getChannelsForTask(task);
@@ -1168,7 +1194,7 @@ function resolveSender(task: TaskType, activityLabel = task === 'summary' ? '摘
           if (signal?.aborted) throw new Error('摘要已停止');
           try {
             return await traceApi(activityLabel, channel.name, channel.model,
-              record => requestCompletion(channel, messages, { signal, onResponseModel: model => { record.responseModel = model; } }), signal);
+              record => { activityByMessages.set(messages, record); return requestCompletion(channel, messages, { signal, onResponseModel: model => { record.responseModel = model; } }); }, signal);
           } catch (e) {
             if (signal?.aborted) throw new Error('摘要已停止');
             const msg = e instanceof Error ? e.message : String(e);
@@ -1189,7 +1215,7 @@ function resolveSender(task: TaskType, activityLabel = task === 'summary' ? '摘
       const identity = await mainApiIdentity();
       if (signal?.aborted) throw new Error('摘要已停止');
       const text = await traceApi(activityLabel, identity.channel, identity.model,
-        () => requestViaMainApi(messages), signal);
+        record => { activityByMessages.set(messages, record); return requestViaMainApi(messages); }, signal);
       if (signal?.aborted) throw new Error('摘要已停止');
       return text;
     },
@@ -1212,11 +1238,22 @@ async function sendAndParse<T>(
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) throw new Error('摘要已停止');
+    let received = false;
     try {
       const raw = await send(messages, signal);
+      received = true;
       if (signal?.aborted) throw new Error('摘要已停止');
-      return parse(raw);
+      const result = parse(raw);
+      const record = activityByMessages.get(messages);
+      if (record) record.outcome = '解析通过，尚未确认写入';
+      return result;
     } catch (e) {
+      const record = activityByMessages.get(messages);
+      if (record && received) {
+        record.status = signal?.aborted ? '已取消' : '失败';
+        record.outcome = signal?.aborted ? '已停止，未写入' : '返回内容解析失败，未生成摘要；已停止自动重试';
+      }
+      if (received || signal?.aborted) throw e;
       lastErr = e;
       if (attempt < maxRetries) {
         console.log(`[柏宝书] 第 ${attempt + 1} 次尝试失败,重试:`, e instanceof Error ? e.message : String(e));
@@ -1448,8 +1485,14 @@ async function summarizeFloorWork(
   if (signal?.aborted) throw new Error('摘要已停止');
   if (getContext()?.chat !== chat || getContext()?.getCurrentChatId?.() !== sourceChatId
     || chat[aiFloor] !== sourceMessage || chat[aiFloor].mes !== sourceText || chat[aiFloor].extra?.bbs_omit
-    || (options.respectHidden && manuallyHiddenAi(chat[aiFloor]))) throw new Error('楼层或聊天已变更，未保存本次摘要');
+    || (options.respectHidden && manuallyHiddenAi(chat[aiFloor]))) {
+    const record = activityByMessages.get(messages);
+    if (record) { record.status = '失败'; record.outcome = '楼层或聊天已变更，摘要未写入'; }
+    throw new Error('楼层或聊天已变更，未保存本次摘要');
+  }
   applyLeafForFloor(chat, aiFloor, delta, stateBefore, options.replaceLeaf);
+  const activity = activityByMessages.get(messages);
+  if (activity) activity.outcome = `摘要已写入 · #${aiFloor}`;
   receiveAnchors((delta as unknown as { anchors?: unknown }).anchors, [aiFloor]);
   engineState.lastRunAt = Date.now();
 
@@ -1646,7 +1689,11 @@ async function summarizeBatchWork(
   signal?.throwIfAborted();
   if (getContext()?.chat !== chat || getContext()?.getCurrentChatId?.() !== chatId
     || block.some((f, i) => chat[f] !== originals[i].message || chat[f]?.mes !== originals[i].text
-      || chat[f]?.extra?.bbs_omit || (structured && manuallyHiddenAi(chat[f])))) throw new Error('批次楼层已变更，未保存本次摘要');
+      || chat[f]?.extra?.bbs_omit || (structured && manuallyHiddenAi(chat[f])))) {
+    const record = activityByMessages.get(messages);
+    if (record) { record.status = '失败'; record.outcome = '批次来源已变更，摘要未写入'; }
+    throw new Error('批次楼层已变更，未保存本次摘要');
+  }
 
   // 逐楼落叶(块内顺序,严格按 block 升序)。批量只取 summary + 起止时间:
   // 显式剥掉 items/plans/location —— 这些跨多楼难保顺序正确(易致计划/时间错乱),
@@ -1667,6 +1714,8 @@ async function summarizeBatchWork(
     applyLeafForFloor(chat, f, structured ? r : lean, sb);
   });
   block.forEach((f, idx) => receiveAnchors((list[idx] as unknown as { anchors?: unknown }).anchors, [f]));
+  const activity = activityByMessages.get(messages);
+  if (activity) activity.outcome = `摘要已写入 · ${block.length} 楼`;
 
   engineState.lastRunAt = Date.now();
   recomputeDerived();
@@ -1728,15 +1777,8 @@ export async function batchBackfill(opts: BatchBackfillOpts = {}): Promise<Batch
         await summarizeBatchWork(chat, block, sender);
       } catch (e) {
         // 整块失败(已含重试)→ 回退:逐楼单独摘。单楼也可能失败(写 lastError),失败楼留作待摘,不中断后续。
-        console.log('[柏宝书] 批量块失败,回退逐楼:', e instanceof Error ? e.message : String(e));
-        for (const f of block) {
-          if (!isAiFloor(chat[f]) || leafValid(chat[f])) continue; // 已被填或非 AI 楼:跳过
-          try {
-            await summarizeFloorWork(chat, f, sender);
-          } catch (e2) {
-            engineState.lastError = e2 instanceof Error ? e2.message : String(e2);
-          }
-        }
+        toast('批量摘要失败，已停止；请检查调用记录后手动重试', 'error');
+        throw e;
       }
       // 本块产出的已落叶楼计入进度(只数确实落上叶子的,失败楼不计)
       done = floors.filter(f => leafValid(chat[f])).length;
@@ -2133,6 +2175,7 @@ function reactToChatMutation(syncHidden = false): void {
  *  - MESSAGE_DELETED:同上,并同步一次滑动隐藏/取消隐藏。
  *  - CHAT_CHANGED:store 负责重载,这里刷新注入。
  */
+let hiddenTailTimer: ReturnType<typeof setInterval> | undefined;
 export function bindEngine(): void {
   const ctx = getContext();
   if (!ctx?.eventSource || !ctx?.eventTypes) return;
@@ -2140,6 +2183,8 @@ export function bindEngine(): void {
   const et = ctx.eventTypes;
 
   normalizeBacklogNotices(ctx.chat ?? []);
+  if (hiddenTailTimer) clearInterval(hiddenTailTimer);
+  hiddenTailTimer = setInterval(() => omitHiddenTail(getContext()?.chat ?? []), 1000);
   console.log('[柏宝书] bindEngine 执行,监听', et.USER_MESSAGE_RENDERED, et.GENERATION_STARTED);
 
   // Only the awaited generation interceptor may start automatic work.
