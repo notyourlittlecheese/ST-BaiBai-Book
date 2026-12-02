@@ -23,6 +23,38 @@ function setup() {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('complete memory curation', () => {
+  it('accepts earlier exports after re-export and reload without stored baseline', () => {
+    const ctx = setup(); const file = exportCuration();
+    file.rows[0].value.text = '精简内容';
+    expect(exportCuration().exportId).toBe(file.exportId);
+    ctx.chatMetadata = JSON.parse(JSON.stringify(ctx.chatMetadata));
+    file.exportId = 'old-manually-edited-id';
+    expect(previewCuration(JSON.stringify(file)).changes).toHaveLength(1);
+  });
+  it('supports old files without their original export ID, with explicit warning', () => {
+    setup(); const file = exportCuration();
+    file.format = 'bbs-curation-v1'; file.exportId = 'old-export';
+    delete file.identity; delete file.conversation; delete file.originals;
+    file.rows[0].value.text = '旧版整理成果';
+    const preview = previewCuration(JSON.stringify(file));
+    expect(preview.warnings.join()).toContain('无法判断');
+    expect(preview.changes).toHaveLength(1);
+    applyCuration(preview);
+  });
+  it('rejects another identity and reports actual changed records', () => {
+    const ctx = setup(); const file = exportCuration();
+    ctx.name1 = '另一个用户';
+    expect(() => previewCuration(JSON.stringify(file))).toThrow('身份');
+    ctx.name1 = '用户';
+    ctx.chat[0].extra.bbs_leaf.text = '后来手改的摘要';
+    expect(() => previewCuration(JSON.stringify(file))).toThrow('leaf:first');
+  });
+  it('names missing records and fields instead of generic structure errors', () => {
+    setup(); const base = exportCuration(); const file = clone(base);
+    file.rows.shift(); expect(() => validateCuration(base, file)).toThrow('leaf:first');
+    const fields = clone(base); delete fields.rows[0].value.text;
+    expect(() => validateCuration(base, fields)).toThrow('text');
+  });
   it('round trips unchanged and rejects malformed structure, IDs and empty history', () => {
     setup(); const base = exportCuration();
     expect(validateCuration(base, clone(base))).toEqual([]);

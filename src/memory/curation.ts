@@ -28,7 +28,13 @@ function signature(): string {
 export function curationTokens(): number {
   return estimateTextTokens(buildHistoryInjectionText() + buildStateInjectionText() + anchorText());
 }
-export function exportCuration(): CurationFile {
+function rowSignature(row: CurationRow): string {
+  return fingerprint(canonical({ id: row.id, section: row.section, editable: row.editable, keep: row.keep, value: row.value }));
+}
+function conversationSignature(): string {
+  return fingerprint(canonical(getContext()!.chat.map(m => ({ mes: m.mes, user: !!m.is_user, omitted: !!m.extra?.bbs_omit }))));
+}
+function currentFile(): CurationFile {
   const ctx = context(); recomputeDerived();
   const rows: CurationRow[] = [];
   ctx.chat.forEach((m, floor) => {
@@ -43,21 +49,36 @@ export function exportCuration(): CurationFile {
   }
   anchorEntries().forEach(entry => rows.push({ id: 'anchor:' + entry.id, section: 'anchor', label: `重点 · ${entry.module} · ${entry.key || entry.date}`, keep: policy(anchors.data, entry).visible, editable: true, value: entry }));
   rows.push({ id: 'templates', section: 'templates', label: '变量模板（只读，含全局与角色共享配置）', keep: true, editable: false, value: clone(memory.varTemplates) });
-  const file: CurationFile = { format: 'bbs-curation-v1', exportId: `${Date.now()}-${Math.random().toString(36).slice(2)}`, chatId: ctx.getCurrentChatId!()!, instructions: '请精简本文件的 value 文本，保留事实、时间顺序、重要因果与关系发展。保持所有记录、字段、ID、层级、引用和数据类型不变；不要新增或删除字段/记录。不要改姓名、编号、时间、数量、状态等事实。摘要和总结只能精简，不能清空；各级摘要同步保持事实一致。当前档案不再需要持续保留时将该条 keep 改为 false；重点 keep=false 表示隐藏。editable=false 的记录完全不改。keep=false 不删除历史正文或历史摘要。仅输出完整 JSON，不加解释。', rows: clone(rows) };
-  ctx.chatMetadata[EXPORT] = { file: clone(file), signature: signature() };
-  ctx.saveMetadataDebounced?.();
+  const file: CurationFile = { format: 'bbs-curation-v2', exportId: ctx.getCurrentChatId!()!, chatId: ctx.getCurrentChatId!()!, instructions: '请精简本文件的 value 文本，保留事实、时间顺序、重要因果与关系发展。保持所有记录、字段、ID、层级、引用和数据类型不变；不要新增或删除字段/记录。不要改姓名、编号、时间、数量、状态等事实。摘要和总结只能精简，不能清空；各级摘要同步保持事实一致。当前档案不再需要持续保留时将该条 keep 改为 false；重点 keep=false 表示隐藏。editable=false 的记录完全不改。keep=false 不删除历史正文或历史摘要。identity、conversation、originals 是回写校验信息，必须原样保留，不得修改。仅输出完整 JSON，不加解释。', rows: clone(rows) };
+  file.identity = { user: ctx.name1 ?? '', character: ctx.name2 ?? '', avatar: ctx.characters?.[Number(ctx.characterId)]?.avatar ?? '', group: ctx.groupId ?? '' };
+  file.conversation = conversationSignature();
+  file.originals = Object.fromEntries(rows.map(row => [row.id, rowSignature(row)]));
   return file;
 }
+export function exportCuration(): CurationFile { return currentFile(); }
 export function previewCuration(raw: string) {
   const ctx = context(); recomputeDerived();
-  const baseline = ctx.chatMetadata![EXPORT] as { file: CurationFile; signature: string } | undefined;
-  if (!baseline) throw new Error('当前聊天没有对应的可回写导出，请先导出');
-  if (baseline.signature !== signature()) throw new Error('导出后聊天或记忆已变化，请重新导出整理，避免覆盖新进展');
-  const file: CurationFile = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
-  const changes = validateCuration(baseline.file, file);
+  let file: CurationFile;
+  try { file = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); }
+  catch (e) { throw new Error(`JSON 无法解析：${e instanceof Error ? e.message : String(e)}`); }
+  const current = currentFile();
+  const changes = validateCuration(current, file);
+  const warnings: string[] = [];
+  if (file.format === 'bbs-curation-v2') {
+    if (canonical(file.identity) !== canonical(current.identity)) throw new Error('USER、角色卡或群聊身份与导出时不一致');
+    if (file.conversation !== current.conversation) throw new Error('导出后的聊天正文或番外标记已变化，请核对聊天；刷新和重复导出不会触发此限制');
+    if (!file.originals || canonical(Object.keys(file.originals).sort()) !== canonical(Object.keys(current.originals!).sort())) throw new Error('文件缺少完整的 originals 原值校验信息，请勿让 AI 修改此字段');
+    const conflicts = current.rows.filter(r => file.originals![r.id] !== rowSignature(r));
+    if (conflicts.length) throw new Error(`导出后有 ${conflicts.length} 条记忆已变化：${conflicts.slice(0, 6).map(r => `${r.label} (${r.id})`).join('、')}。请核对这些记录，避免覆盖新内容。`);
+  } else {
+    const legacy = ctx.chatMetadata![EXPORT] as { file: CurationFile; signature: string } | undefined;
+    warnings.push(legacy && legacy.signature === signature()
+      ? '旧版文件已按当前聊天和记录匹配；忽略导出批次 ID。'
+      : '旧版文件没有可用的原值校验信息，无法判断导出后是否有新修改。请核对差异，确认用文件内容覆盖当前值；也可以取消并重新导出新版文件。');
+  }
   const byId = new Map(file.rows.map(r => [r.id, r]));
-  file.rows = baseline.file.rows.map(r => byId.get(r.id)!);
-  return { file, changes, signature: baseline.signature, beforeTokens: curationTokens() };
+  file.rows = current.rows.map(r => byId.get(r.id)!);
+  return { file, changes, warnings, signature: signature(), beforeTokens: curationTokens() };
 }
 type Preview = ReturnType<typeof previewCuration>;
 function capture() {
@@ -82,6 +103,7 @@ function finish() {
 export function applyCuration(preview: Preview): number {
   const ctx = context();
   // Revalidate at confirmation, including changes made after the preview.
+  if (signature() !== preview.signature) throw new Error('预览后聊天或记忆已变化，请重新检查');
   const checked = previewCuration(JSON.stringify(preview.file));
   if (checked.signature !== preview.signature) throw new Error('预览已过期');
   if (!checked.changes.length) return curationTokens();
