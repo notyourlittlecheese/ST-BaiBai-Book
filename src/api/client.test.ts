@@ -1,6 +1,49 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiChannel } from '@/api/settings';
-import { buildRequestBody } from './client';
+import { buildRequestBody, fetchModels } from './client';
+
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('model-list transport audit (mock requests only)', () => {
+  function setup() {
+    vi.stubGlobal('window', { SillyTavern: { getContext: () => ({ getRequestHeaders: () => ({ 'X-CSRF-Token': 'mock-csrf' }) }) } });
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'model-b' }, { id: 'model-a' }] })));
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  }
+  it.each([
+    ['https://example.invalid', 'https://example.invalid/v1'],
+    [' https://example.invalid/v1/ ', 'https://example.invalid/v1'],
+    ['https://example.invalid/v1/chat/completions', 'https://example.invalid/v1'],
+    ['https://example.invalid/api/v1', 'https://example.invalid/api/v1'],
+    ['https://example.invalid/v2/coding', 'https://example.invalid/v2/coding'],
+  ])('forwards %s with only status routing and the supplied key', async (url, expected) => {
+    const fetch = setup();
+    expect(await fetchModels({ url, key: 'dummy:key#not-real' })).toEqual(['model-a', 'model-b']);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [endpoint, options] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(endpoint).toBe('/api/backends/chat-completions/status');
+    expect(options.headers).toEqual({ 'X-CSRF-Token': 'mock-csrf' });
+    expect(JSON.parse(options.body as string)).toEqual({ chat_completion_source: 'openai', reverse_proxy: expected, proxy_password: 'dummy:key#not-real' });
+  });
+  it('uses the configured 180-second deadline once, without retries or generation calls', async () => {
+    vi.useFakeTimers(); setup();
+    const fetch = vi.fn((_url: string, options: RequestInit) => new Promise((_resolve, reject) => {
+      options.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const result = fetchModels({ url: 'https://example.invalid/v1', key: 'dummy', timeoutSec: 180 });
+    const failure = expect(result).rejects.toThrow('拉取模型超时(>180秒)');
+    await vi.advanceTimersByTimeAsync(180000); await failure;
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it('does not retry a proxy error response even when HTTP is 200', async () => {
+    const fetch = setup();
+    fetch.mockResolvedValue(new Response(JSON.stringify({ error: true, data: { data: [] } })));
+    await expect(fetchModels({ url: 'https://example.invalid/v1', key: 'dummy' })).rejects.toThrow('拉取模型失败');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
 
 const channel: ApiChannel = {
   id: 'ch1',
