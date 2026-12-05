@@ -7,7 +7,8 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe('model-list transport audit (mock requests only)', () => {
   function setup() {
     vi.stubGlobal('window', { SillyTavern: { getContext: () => ({ getRequestHeaders: () => ({ 'X-CSRF-Token': 'mock-csrf' }) }) } });
-    const fetch = vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'model-b' }, { id: 'model-a' }] })));
+    const fetch = vi.fn(async (_url: string, _options: RequestInit) => new Response(JSON.stringify({ data: [{ id: 'model-b' }, { id: 'model-a' }] })));
+    fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetch);
     return fetch;
   }
@@ -20,28 +21,61 @@ describe('model-list transport audit (mock requests only)', () => {
   ])('forwards %s with only status routing and the supplied key', async (url, expected) => {
     const fetch = setup();
     expect(await fetchModels({ url, key: 'dummy:key#not-real' })).toEqual(['model-a', 'model-b']);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    const [endpoint, options] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[0][0]).toBe('/api/ping');
+    expect(fetch.mock.calls[0][1].body).toBe('{}');
+    const [endpoint, options] = fetch.mock.calls[1];
     expect(endpoint).toBe('/api/backends/chat-completions/status');
-    expect(options.headers).toEqual({ 'X-CSRF-Token': 'mock-csrf' });
+    expect(options.headers).toEqual({ 'X-CSRF-Token': 'mock-csrf', 'Content-Type': 'application/json' });
     expect(JSON.parse(options.body as string)).toEqual({ chat_completion_source: 'openai', reverse_proxy: expected, proxy_password: 'dummy:key#not-real' });
   });
-  it('uses the configured 180-second deadline once, without retries or generation calls', async () => {
+  it('stops at the shared backend when ping hangs, without sending the key upstream', async () => {
     vi.useFakeTimers(); setup();
     const fetch = vi.fn((_url: string, options: RequestInit) => new Promise((_resolve, reject) => {
       options.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
     }));
     vi.stubGlobal('fetch', fetch);
     const result = fetchModels({ url: 'https://example.invalid/v1', key: 'dummy', timeoutSec: 180 });
-    const failure = expect(result).rejects.toThrow('拉取模型超时(>180秒)');
-    await vi.advanceTimersByTimeAsync(180000); await failure;
+    const failure = expect(result).rejects.toThrow('连接酒馆后端 /api/ping超时(>8秒)');
+    await vi.advanceTimersByTimeAsync(8000); await failure;
     expect(fetch).toHaveBeenCalledTimes(1);
   });
   it('does not retry a proxy error response even when HTTP is 200', async () => {
     const fetch = setup();
     fetch.mockResolvedValue(new Response(JSON.stringify({ error: true, data: { data: [] } })));
-    await expect(fetchModels({ url: 'https://example.invalid/v1', key: 'dummy' })).rejects.toThrow('拉取模型失败');
+    await expect(fetchModels({ url: 'https://example.invalid/v1', key: 'dummy' })).rejects.toThrow('代理报告失败');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it('distinguishes a healthy ST server from a stalled status proxy and caps only model listing at 30s', async () => {
+    vi.useFakeTimers(); const fetch = setup();
+    fetch.mockImplementation((_url, options) => new Promise((_resolve, reject) => {
+      options.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    }));
+    const progress = vi.fn();
+    const failure = expect(fetchModels({ url: 'https://example.invalid/v1', key: 'dummy', timeoutSec: 180 }, progress)).rejects.toThrow('酒馆后端连接检查通过；等待模型列表代理 /status 响应。模型列表代理请求超时(>30秒)');
+    await vi.advanceTimersByTimeAsync(30000); await failure;
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(progress).toHaveBeenCalledTimes(2);
+  });
+  it('reports body-reading timeout separately after headers arrive', async () => {
+    vi.useFakeTimers(); const fetch = setup();
+    fetch.mockImplementation(async (_url, options) => ({ ok: true, status: 200, json: () => new Promise((_resolve, reject) => {
+      options.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    }) } as Response));
+    const failure = expect(fetchModels({ url: 'https://example.invalid/v1', key: 'dummy' })).rejects.toThrow('读取响应内容。模型列表代理请求超时');
+    await vi.advanceTimersByTimeAsync(30000); await failure;
+  });
+  it('stops on local authentication failure without any status call', async () => {
+    const fetch = setup(); fetch.mockReset(); fetch.mockResolvedValue(new Response(null, { status: 403 }));
+    await expect(fetchModels({ url: 'https://example.invalid/v1', key: 'dummy' })).rejects.toThrow('酒馆登录/请求校验失败');
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it('continues on old hosts without ping and rejects an HTML response explicitly', async () => {
+    const fetch = setup(); fetch.mockReset();
+    fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    fetch.mockResolvedValueOnce(new Response('<html>login</html>'));
+    await expect(fetchModels({ url: 'https://example.invalid/v1', key: 'dummy' })).rejects.toThrow('未返回有效 JSON');
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
 

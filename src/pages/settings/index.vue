@@ -225,13 +225,14 @@ async function doTest(ch: ApiChannel) {
 const models = ref<Record<string, string[]>>({});
 const loadingModels = ref<Record<string, boolean>>({});
 async function pullModels(ch: ApiChannel) {
+  if (loadingModels.value[ch.id]) return;
   loadingModels.value[ch.id] = true;
   testing.value[ch.id] = '';
   try {
-    const list = await fetchModels(ch);
+    const list = await fetchModels(ch, message => { testing.value[ch.id] = message; });
     models.value[ch.id] = list;
     if (list.length && !ch.model) ch.model = list[0];
-    if (!list.length) testing.value[ch.id] = '未返回任何模型';
+    testing.value[ch.id] = list.length ? `已获取 ${list.length} 个模型` : '模型列表为空；这不等同于生成接口不可用';
   } catch (e) {
     testing.value[ch.id] = e instanceof Error ? e.message : String(e);
   } finally {
@@ -383,10 +384,10 @@ async function pullVecModels(role: VectorRole) {
   vecLoadingModels.value[role] = true;
   vecModelMsg.value[role] = '';
   try {
-    const list = await fetchModels({ url: ep.url, key: ep.key, timeoutSec: ep.timeoutSec });
+    const list = await fetchModels({ url: ep.url, key: ep.key, timeoutSec: ep.timeoutSec }, message => { vecModelMsg.value[role] = message; });
     vecModels.value[role] = list;
     if (list.length && !apiSettings.vector[role].model) apiSettings.vector[role].model = list[0];
-    if (!list.length) vecModelMsg.value[role] = '未返回任何模型';
+    vecModelMsg.value[role] = list.length ? `已获取 ${list.length} 个模型` : '模型列表为空';
   } catch (e) {
     vecModelMsg.value[role] = e instanceof Error ? e.message : String(e);
   } finally {

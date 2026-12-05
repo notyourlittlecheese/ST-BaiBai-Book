@@ -351,10 +351,32 @@ const STATUS_URL = '/api/backends/chat-completions/status';
  */
 export async function fetchModels(
   channel: Pick<ApiChannel, 'url' | 'key'> & Partial<Pick<ApiChannel, 'timeoutSec'>>,
+  onStage?: (message: string) => void,
 ): Promise<string[]> {
   const ctx = getContext();
   if (!ctx) throw new ApiError('SillyTavern 上下文不可用');
   if (!channel.url) throw new ApiError('请先填写 API 地址');
+
+  // Probe the shared ST hop first: this request never goes to a model provider.
+  // Explicit JSON headers also protect against other extensions altering the host helper.
+  const headers = { ...ctx.getRequestHeaders(), 'Content-Type': 'application/json' };
+  onStage?.('1/2 检查酒馆后端连接（最多 8 秒，不调用模型）…');
+  let backend = '酒馆后端连接检查通过';
+  await withTimeout(8, undefined, '连接酒馆后端 /api/ping', async signal => {
+    let resp: Response;
+    try {
+      resp = await fetch('/api/ping', { method: 'POST', headers, body: '{}', credentials: 'same-origin', cache: 'no-store', signal });
+    } catch (e) {
+      if (signal.aborted) throw e;
+      throw new ApiError('浏览器无法连接酒馆后端，尚未请求渠道模型列表。请检查酒馆服务、访问连接或代理。');
+    }
+    if (resp.status === 404 || resp.status === 405) {
+      backend = '当前酒馆不支持独立连接检查';
+      return; // Older hosts can still support the status route.
+    }
+    if (resp.redirected || resp.status === 401 || resp.status === 403) throw new ApiError(`酒馆登录/请求校验失败（HTTP ${resp.status}），尚未请求渠道模型列表；请刷新酒馆并确认登录。`, resp.status);
+    if (!resp.ok) throw new ApiError(`酒馆后端连接检查失败（HTTP ${resp.status}），尚未请求渠道模型列表。`, resp.status);
+  });
 
   const body = {
     chat_completion_source: 'openai',
@@ -362,30 +384,44 @@ export async function fetchModels(
     proxy_password: channel.key || '',
   };
 
-  const timeoutSec = validTimeoutSec(channel.timeoutSec);
-  return withTimeout(timeoutSec, undefined, '拉取模型', async signal => {
+  const timeoutSec = Math.min(30, validTimeoutSec(channel.timeoutSec));
+  let stage = `${backend}；等待模型列表代理 /status 响应`;
+  onStage?.(`2/2 ${stage}（最多 ${timeoutSec} 秒）…`);
+  try { return await withTimeout(timeoutSec, undefined, '模型列表代理请求', async signal => {
     const resp = await fetch(STATUS_URL, {
       method: 'POST',
-      headers: ctx.getRequestHeaders(),
+      headers,
       body: JSON.stringify(body),
+      credentials: 'same-origin',
+      cache: 'no-store',
       signal,
     });
-
+    stage = `酒馆模型列表代理已响应 HTTP ${resp.status}；读取响应内容`;
+    onStage?.(stage);
+    if (resp.redirected) throw new ApiError('模型列表请求被重定向，可能返回登录页面；请检查酒馆登录或反向代理');
     if (!resp.ok) {
-      const text = await resp.text().catch(() => '');
-      throw new ApiError(`拉取模型失败 (${resp.status}): ${text.slice(0, 200)}`);
+      const hint = resp.status === 401 || resp.status === 403 ? '检查酒馆登录、CSRF 校验及代理权限' : resp.status === 404 ? '检查酒馆后端路由或反向代理路径' : '检查酒馆终端的对应错误';
+      throw new ApiError(`模型列表代理返回 HTTP ${resp.status}；${hint}。此状态不一定来自渠道。`, resp.status);
     }
 
-    const data = await resp.json();
-    if (data?.error && !Array.isArray(data?.data)) {
-      throw new ApiError(data?.message || '拉取模型失败');
+    let data: any;
+    try { data = await resp.json(); }
+    catch (e) {
+      if (signal.aborted) throw e;
+      throw new ApiError('模型列表代理未返回有效 JSON，可能是登录页、代理错误页或不兼容的响应');
+    }
+    if (data?.error) {
+      throw new ApiError('酒馆模型列表代理报告失败。酒馆可能隐藏了上游状态码；请查看酒馆终端，不能仅据 HTTP 200 判断渠道成功。');
     }
 
-    const list: unknown = data?.data ?? data?.models ?? [];
-    if (!Array.isArray(list)) return [];
+    const list: unknown = Array.isArray(data) ? data : data?.data ?? data?.models;
+    if (!Array.isArray(list)) throw new ApiError('响应 JSON 中没有可识别的模型列表（data/models 数组）');
     return list
       .map((m: any) => (typeof m === 'string' ? m : m?.id))
       .filter((x: unknown): x is string => typeof x === 'string' && x.length > 0)
       .sort();
-  });
+  }); } catch (e) {
+    if (e instanceof ApiError) throw new ApiError(`${stage}。${e.message}`, e.status);
+    throw new ApiError(`${stage}。请求中断或网络失败；无法仅从浏览器确定是酒馆转发、网络还是上游问题。`);
+  }
 }
