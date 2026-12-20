@@ -223,7 +223,8 @@ export function clearRecallInjection(): void {
  * 执行一次阻塞召回并写注入槽。在生成拦截器放行路径里 await。
  * 任何失败都清空槽并返回(静默降级)。
  */
-export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
+// Only report text written by this invocation. Early exits must not read shared debug state.
+export async function runVectorRecall(signal?: AbortSignal): Promise<string | undefined> {
   if (!recallActiveHere()) {
     clearRecallInjection();
     return;
@@ -254,7 +255,7 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
     fn(RECALL_INJECT_KEY, cached.text, IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
     restoreRecallDebug(cached.debug);
     setRecallStatus(`${cached.debug.status}(复用缓存)`);
-    return;
+    return cached.text;
   }
 
   recalling = true;
@@ -310,7 +311,7 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
     if (!results.length) {
       setRecallStatus(failedQueries ? '失败:部分或全部 Q 请求失败，其余 Q 无有效候选' : '未召回:所有 Q 无有效候选');
       clearRecallInjection();
-      return;
+      return failedQueries ? undefined : '';
     }
 
     // 3) rerank(用 INTENT/重写 query;渠道未配 → 降级:用 embedding 序,score 复用 similarity)
@@ -326,6 +327,7 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<void> {
       + (failedQueries ? `（${failedQueries} 个 Q 请求失败，使用其余结果）` : ''));
     // 实算成功才落缓存(失败/降级路径不缓存,下次重试)。存调试快照供命中时还原面板。
     if (cacheKey && !failedQueries) saveRecallCache({ key: cacheKey, text, debug: snapshotRecallDebug() });
+    return text;
   } catch (e) {
     console.warn('[柏宝书向量] 召回失败(降级为不召回):', e);
     setRecallStatus(`失败:${e instanceof Error ? e.message : String(e)}`);

@@ -674,7 +674,7 @@ export function estimateInjectionTokenBreakdown(): { summary: number; other: num
 }
 
 /** 把当前记忆刷新到 ST 的扩展提示槽。ST 未就绪/旧版无此 API 时静默跳过。 */
-export function refreshInjection(): void {
+export function refreshInjection() {
   // 引擎在此聊天不生效(总开关关 / 当前角色被排除):清掉已注入的槽。
   // 用 clearInjection 而非直接 return —— 切到被排除角色时必须抹掉上个聊天残留的注入。
   if (!engineActiveHere()) {
@@ -686,11 +686,16 @@ export function refreshInjection(): void {
   if (typeof fn !== 'function') return;
   const stateDepth = resolveStateInjectionDepth(ctx?.chat ?? null);
   fn(LEGACY_INJECT_KEY, '', IN_CHAT, STATE_INJECT_DEPTH_BEFORE_LATEST_AI, false, ROLE_SYSTEM, null);
-  fn(HISTORY_INJECT_KEY, buildHistoryInjectionText(), IN_CHAT, HISTORY_INJECT_DEPTH, false, ROLE_SYSTEM, null);
-  fn(STATE_INJECT_KEY, buildStateInjectionText(), IN_CHAT, stateDepth, false, ROLE_SYSTEM, null);
-  fn('bbs_highlight_anchors', anchorText(), IN_CHAT, stateDepth, false, ROLE_SYSTEM, null);
+  const history = buildHistoryInjectionText();
+  fn(HISTORY_INJECT_KEY, history, IN_CHAT, HISTORY_INJECT_DEPTH, false, ROLE_SYSTEM, null);
+  const state = buildStateInjectionText();
+  fn(STATE_INJECT_KEY, state, IN_CHAT, stateDepth, false, ROLE_SYSTEM, null);
+  const anchors = anchorText();
+  fn('bbs_highlight_anchors', anchors, IN_CHAT, stateDepth, false, ROLE_SYSTEM, null);
   // 时间标签固定提示词:跟随自动摘要开关注入主对话,关闭时注入空串(等于清除)
-  fn(TIMETAG_INJECT_KEY, apiSettings.autoSummaryEnabled ? timeTagPrompt() : '', IN_CHAT, TIMETAG_INJECT_DEPTH, false, ROLE_SYSTEM, null);
+  const timePrompt = apiSettings.autoSummaryEnabled ? timeTagPrompt() : '';
+  fn(TIMETAG_INJECT_KEY, timePrompt, IN_CHAT, TIMETAG_INJECT_DEPTH, false, ROLE_SYSTEM, null);
+  return { history, state, anchors, timePrompt };
 }
 
 /** 清除注入(注入空串)。切到无记忆的聊天时由 refreshInjection 自动完成,此处供显式调用。 */

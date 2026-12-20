@@ -1,13 +1,10 @@
 import { hydrateSettings } from '@/api/settings';
 import { bindEngine, handleGenerationIntercept } from '@/memory/engine';
 import { runVectorRecall, shouldRecallForType } from '@/memory/vector/recall';
-import { refreshInjection, buildHistoryInjectionText, buildStateInjectionText } from '@/memory/inject';
-import { injectionSnapshot } from '@/memory/inspection';
-import { recallDebug } from '@/memory/vector/debug';
-import { anchors, anchorText, reviewBeforeGeneration } from '@/memory/anchors';
-import { getContext } from '@/st/context';
-import { apiSettings, engineActiveHere } from '@/api/settings';
-import { timeTagPrompt } from '@/memory/timeTag';
+import { refreshInjection } from '@/memory/inject';
+import { beginInjection, recordSlots, finishInjection, registerInjectionSnapshot } from '@/public/injection';
+import { anchors, reviewBeforeGeneration } from '@/memory/anchors';
+import { engineActiveHere } from '@/api/settings';
 import { syncTimeTagRegex } from '@/memory/timeTag';
 import { bindChatLifecycle } from '@/memory/store';
 import { checkForUpdate } from '@/memory/update';
@@ -40,28 +37,19 @@ const HOST_ID = 'bbs-app-host';
   abort: (immediately: boolean) => void,
   type: string | undefined,
 ): Promise<void> => {
+  const generationId = beginInjection(type);
   try {
     // 先走积压拦截:返回 true = 已 abort 本次生成,无需召回(生成不会发生)。
     const intercepted = await handleGenerationIntercept(type, abort);
     if (!intercepted && engineActiveHere() && type !== 'quiet' && type !== 'impersonate') {
       if (anchors.running || !(await reviewBeforeGeneration())) { abort(true); return; }
-      refreshInjection();
+      recordSlots(generationId, refreshInjection());
     }
     // 放行且该类型需要召回 → 阻塞式向量召回(写注入槽后再放行生成)。
     // 召回内部自带向量开关/可用性判断,失败静默降级,绝不影响生成。
-    if (!intercepted && shouldRecallForType(type)) {
-      await runVectorRecall();
-    }
-    if (!intercepted && type !== 'quiet' && type !== 'impersonate') {
-      const active = engineActiveHere();
-      Object.assign(injectionSnapshot, {
-        chatId: getContext()?.getCurrentChatId?.() ?? '', at: Date.now(),
-        history: active ? buildHistoryInjectionText() : '',
-        state: active ? buildStateInjectionText() : '',
-        timePrompt: active && apiSettings.autoSummaryEnabled ? timeTagPrompt() : '',
-        recall: active && shouldRecallForType(type) ? recallDebug.injectedText : '',
-        anchors: active ? anchorText() : '',
-      });
+    if (!intercepted) {
+      const recall = shouldRecallForType(type) ? await runVectorRecall() : undefined;
+      if (generationId !== undefined) finishInjection(generationId, recall);
     }
   } catch (e) {
     abort(true);
@@ -157,6 +145,7 @@ function bindMemoryWhenReady(attempt = 0) {
       bindChatLifecycle();
       // 公共读取接口不依赖记忆引擎开关；聊天载入后立即暴露，供其它插件/脚本读取。
       void registerPublicInterface();
+      registerInjectionSnapshot();
       bindEngine();
       // 时间标签:按开关注册/移除 ST 隐藏正则(幂等;开关变化的后续同步在 bindEngine 的 watch 里)
       syncTimeTagRegex();

@@ -1,6 +1,7 @@
 import type { STBaiBaiBookApi } from '@/public/types';
 
 declare global {
+  var BaiBaiBook: Readonly<{ getInjectionSnapshot: typeof import('@/public/injection').getInjectionSnapshot }> | undefined;
   // ST 在全局挂载了这些依赖,这里只声明插件实际使用到的最小类型。
   const $: any;
   const _: any;
