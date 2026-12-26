@@ -11,6 +11,7 @@ const props = defineProps<{ name: string; size?: number | string }>();
 
 // 仅放路径数据,统一的 svg 外壳在模板里。stroke 风格。
 const PATHS: Record<string, string> = {
+  history: '<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/>',
   anchors: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 17l-5.2 2.6 1-5.8-4.3-4.1 5.9-.9z"/>',
   // 摘要:文档 + 文本行
   summary:

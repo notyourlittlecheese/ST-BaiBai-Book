@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { heading } from '@/memory/anchors/cognition';
+import Icon from '@/components/Icon.vue';
 import CognitionPanel from './CognitionPanel.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { anchors, syncAnchors, saveAnchors, anchorEntries, anchorText, newEntry, manualEntry, setEntryPolicy, policy, sources, activeSources, orphanedManual, MODULES, LABELS, FIELDS, ENUMS, render, type Entry, type Module, type Control } from '@/memory/anchors';
@@ -27,7 +28,29 @@ const insertion = ref('__keep');
 const linked = ref<Entry | null>(null);
 const keep = ref<string[]>([]);
 const deleteTarget = ref<Entry | null>(null);
-const selectedModule = ref<Module>('long_term_timeline');
+const selectedModule = ref<Module>('cognition');
+const tabs = [
+  ['cognition','认知','eye'], ['relationship_status','关系','npcs'],
+  ['current_scene','场景','scenes'], ['long_term_timeline','时间线','history'], ['relation_facts','事实','bookmark'],
+] as const;
+type Tool = 'manage' | 'history' | 'preview';
+const tool = ref<Tool>();
+const page = ref<HTMLElement>();
+function scrollToTop() {
+  nextTick(() => {
+    const pane = page.value?.closest('.bbs-body');
+    if (pane) pane.scrollTop = 0;
+  });
+}
+function toggleTool(t: Tool) {
+  tool.value = tool.value === t ? undefined : t;
+  scrollToTop();
+}
+function switchModule(id: Module) {
+  tool.value = undefined;
+  selectedModule.value = id;
+  scrollToTop();
+}
 const selectedKey = ref('Stage');
 const busy = computed(() => engineState.running || anchors.running);
 const entries = computed(() => { void derivedMeta.rev; return anchorEntries(); });
@@ -37,7 +60,7 @@ const total = computed(() => { void derivedMeta.rev; return anchorText(); });
 const estimate = (s: string) => Math.ceil([...s].reduce((n, c) => n + (/[^\x00-\x7F]/.test(c) ? 1 : 0.25), 0));
 const fixedKeys = computed(() => selectedModule.value === 'current_scene' ? ['Meeting', 'Start', 'Progress', 'CurrentActivity', 'OpenIssue'] : ['Date', 'Stage', 'UserToChar', 'CharToUser', 'TrustUserToChar', 'TrustCharToUser', 'Boundary']);
 const linkedEntries = computed(() => entries.value.filter(e => e.ref === linked.value?.id));
-watch(() => anchors.chatId, () => { edit.value = null; linked.value = null; deleteTarget.value = null; });
+watch(() => anchors.chatId, () => { tool.value = undefined; selectedModule.value = 'cognition'; edit.value = null; linked.value = null; deleteTarget.value = null; });
 watch(selectedModule, () => { selectedKey.value = fixedKeys.value[0]; });
 function save() { saveAnchors(); refreshInjection(); }
 function setting(e: Entry, control: Control, visible: boolean) { setEntryPolicy(e, control, visible); refreshInjection(); }
@@ -91,20 +114,31 @@ async function initialize() {
 }
 </script>
 <template>
-  <section class="anchors-page">
-    <h2>重点提示</h2>
+  <section class="anchors-page" ref="page">
+    <div class="anchor-title">
+      <div><h2>重点提示</h2><small>本次注入约 {{ estimate(total) }} tokens</small></div>
+      <button type="button" @click="toggleTool('manage')" :aria-pressed="tool==='manage'"><Icon name="settings" /> 管理</button>
+    </div>
+    <label v-if="!anchors.data.enabled && tool!=='manage'" class="enable"><input v-model="anchors.data.enabled" :disabled="busy" type="checkbox" @change="save">启用重点提示</label>
+    <p v-if="tool==='preview'">实际准备发送：{{ total.length }} 字符 · 估算 {{ estimate(total) }} tokens（不含酒馆模板，模型分词可能不同）</p>
+    <p v-if="error || anchors.error" role="alert">{{ error || anchors.error }}</p>
+    <button v-if="anchors.pending.length" type="button" @click="anchors.reviewOpen = true">审核 {{ anchors.pending.length }} 项更新</button>
+    <nav class="modules" aria-label="重点分类">
+      <button v-for="[id,label,icon] in tabs" :key="id" type="button" :aria-pressed="!tool && selectedModule===id" @click="switchModule(id)">
+        <Icon :name="icon" :size="20" />{{ label }}
+      </button>
+    </nav>
+    <div v-show="tool==='manage'" class="sheet">
     <p>独立于普通摘要和向量召回。勾选＝启用／向正文显示；取消显示不会删除记录。</p>
     <fieldset :disabled="busy">
       <label><input v-model="anchors.data.enabled" type="checkbox" @change="save">启用重点提示</label>
       <label><input v-model="anchors.data.display" type="checkbox" @change="save">向正文发送重点提示</label>
       <label><input v-model="anchors.data.updating" type="checkbox" @change="save">随摘要更新重点提示</label>
+      <label v-if="anchors.data.cognition?.enabled"><input v-model="anchors.data.cognition.display" type="checkbox" @change="save">向正文显示角色认知与进度</label>
       <label v-for="m in MODULES" :key="m"><input v-model="anchors.data.modules[m]" type="checkbox" @change="save">向正文显示{{ LABELS[m] }}</label>
     </fieldset>
-    <p>实际准备发送：{{ total.length }} 字符 · 估算 {{ estimate(total) }} tokens（不含酒馆模板，模型分词可能不同）</p>
-    <p v-if="error || anchors.error" role="alert">{{ error || anchors.error }}</p>
-    <button v-if="anchors.pending.length" type="button" @click="anchors.reviewOpen = true">审核 {{ anchors.pending.length }} 项更新</button>
-    <CognitionPanel :key="anchors.chatId" :entries="entries" :busy="busy" />
-    <details><summary>从已校对摘要初始化／补充</summary>
+    </div>
+    <div v-show="tool==='history'" class="sheet"><h3>从已校对摘要初始化／补充</h3>
       <p>优先读取完整覆盖所选楼层的最高层总结，其余用单楼摘要补齐，不重复发送。按历史文本总量分批，不限制条数；每批连同累积重点和规则一起请求。全部完成后统一审核。</p>
       <p>切换插件页或关闭面板不会停止任务。失败／停止后可续跑，已完成批次不重复请求；未完成批次重试仍会产生费用。刷新酒馆页面会丢失临时进度和待审核提案。</p>
       <label>起始楼 <input v-model.number="start" type="number" min="0" :disabled="busy"></label>
@@ -121,11 +155,13 @@ async function initialize() {
         <p v-if="anchorInitialization.error" role="alert">{{ anchorInitialization.error }}</p>
         <details v-if="anchorInitialization.error && anchorInitialization.raw"><summary>失败批次的 API 返回（仅本次会话）</summary><pre>{{ anchorInitialization.raw }}</pre></details>
       </template>
-    </details>
-    <fieldset :disabled="busy"><legend>手动添加／修改字段</legend>
-      <select v-model="selectedModule"><option v-for="m in MODULES" :key="m" :value="m">{{ LABELS[m] }}</option></select>
+    </div>
+    <section v-show="!tool" class="sheet">
+    <h3 class="module-title">{{ LABELS[selectedModule] }}<small>≈ {{ estimate(parts[selectedModule]) }} tokens</small></h3>
+    <CognitionPanel v-show="selectedModule==='cognition'" :key="anchors.chatId" :entries="entries" :busy="busy" />
+    <fieldset v-if="selectedModule!=='cognition'" class="add-field" :disabled="busy">
       <select v-if="selectedModule === 'relationship_status' || selectedModule === 'current_scene'" v-model="selectedKey"><option v-for="k in fixedKeys" :key="k" :value="k">{{ FIELDS[k] }}</option></select>
-      <button type="button" @click="add">填写</button>
+      <button type="button" @click="add">＋ 填写</button>
     </fieldset>
     <ModalMask :open="!!edit" @close="edit = null">
     <fieldset v-if="edit" class="anchor-dialog" role="dialog" aria-modal="true" aria-label="编辑重点记录" :disabled="busy"><legend>编辑（空值不发送；权限保持不变）</legend>
@@ -150,22 +186,32 @@ async function initialize() {
     <ModalMask :open="!!deleteTarget" @close="deleteTarget = null">
     <fieldset v-if="deleteTarget" class="anchor-dialog" role="dialog" aria-modal="true" aria-label="删除重点记录" :disabled="busy"><legend>删除重点记录？</legend><p>{{ deleteTarget.value }}。普通摘要不变；引用它的状态值保留，引用解除。</p><button type="button" @click="remove">确认删除</button><button type="button" @click="deleteTarget = null">取消</button></fieldset>
     </ModalMask>
-    <section v-for="m in MODULES" :key="m">
-      <h3>{{ LABELS[m] }} · 估算 {{ estimate(parts[m]) }} tokens</h3>
+    <section v-for="m in MODULES" :key="m" v-show="selectedModule===m">
       <p v-if="!ordered(m).length">暂无记录</p>
       <article v-for="e in ordered(m)" :key="e.id">
         <strong>{{ FIELDS[e.key] || LABELS[e.module] }}</strong><small>{{ e.date }}</small><p>{{ e.value ?? '空（不发送）' }}</p>
+        <div class="record-tools">
+          <button type="button" :disabled="busy" @click="error = ''; edit = { ...e }; insertion = '__keep'"><Icon name="edit" /> 编辑</button>
+          <details><summary>{{ policy(anchors.data,e).visible ? '显示' : '隐藏' }} · {{ {AUTO:'自动',LOCKED:'锁定',SUGGEST:'审核'}[policy(anchors.data,e).control] }} · 更多</summary>
         <fieldset :disabled="busy">
           <label><input type="checkbox" :checked="policy(anchors.data, e).visible" @change="display(e, ($event.target as HTMLInputElement).checked)">向正文显示</label>
           <select :value="policy(anchors.data, e).control" aria-label="修改权限" @change="setting(e, ($event.target as HTMLSelectElement).value as Control, policy(anchors.data, e).visible)"><option value="SUGGEST">SUGGEST · 审核后更新</option><option value="AUTO">AUTO · 自动更新</option><option value="LOCKED">LOCKED · 仅手动修改</option></select>
-          <button type="button" @click="error = ''; edit = { ...e }; insertion = '__keep'">编辑／清空</button><button type="button" @click="deleteTarget = e">删除</button>
+          <button type="button" @click="deleteTarget = e">删除</button>
           <template v-if="m === 'long_term_timeline'"><button type="button" @click="move(e, -1)">上移</button><button type="button" @click="move(e, 1)">下移</button></template>
         </fieldset>
         <details><summary>来源与引用</summary><p>引用：{{ e.ref || '无' }}{{ e.ref && !entries.some(x => x.id === e.ref) ? '（来源已失效）' : '' }}</p><p v-for="s in anchors.data.events.filter(x => x.entry.id === e.id).at(-1)?.sources ?? []" :key="s.id">{{ s.id.startsWith('input:') ? '用户原文' : '摘要' }}来源 #{{ s.floor }} · {{ s.id }}</p></details>
+          </details>
+        </div>
       </article>
     </section>
+    </section>
     <details v-if="orphaned.length"><summary>{{ orphaned.length }} 项手工／锁定记录的来源已变化</summary><p>这些记录未自动撤销。请检查当前内容；不需要时手动删除。</p><p v-for="e in orphaned" :key="e.id">{{ e.entry.actor ? heading(e.entry) : FIELDS[e.entry.key] || e.entry.id }}：{{ e.entry.value }}</p></details>
-    <details><summary>本次重点注入预览</summary><pre>{{ total || '未注入' }}</pre></details>
+    <section v-if="tool==='preview'" class="sheet"><h3>本次重点注入预览</h3><pre>{{ total || '未注入' }}</pre></section>
+    <footer>
+      <button type="button" :aria-pressed="tool==='history'" @click="toggleTool('history')"><Icon name="history" />{{ anchors.running ? '进度' : '补历史' }}</button>
+      <button type="button" :aria-pressed="tool==='preview'" @click="toggleTool('preview')"><Icon name="eye" />注入预览</button>
+      <button type="button" :aria-pressed="tool==='manage'" @click="toggleTool('manage')"><Icon name="settings" />显示设置</button>
+    </footer>
   </section>
 </template>
 <style scoped>
@@ -176,4 +222,27 @@ button,select,textarea,input:not([type=checkbox]) { background:var(--bbs-surface
 .anchor-dialog label,.anchor-dialog p { width:100%; }
 .anchor-dialog select { min-width:0; width:100%; }
 .anchor-dialog textarea { min-height:160px; resize:vertical; }
+.anchors-page { padding:12px; --tone:color-mix(in srgb,var(--bbs-accent) 80%,var(--bbs-ink)); }
+.anchor-title,.module-title,footer,.record-tools {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.anchor-title h2 {font-size:21px;margin:0}
+.anchor-title small,.module-title small {font-weight:400;font-size:12px;margin:0;color:var(--bbs-ink-soft)}
+.anchors-page button {min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.modules {position:sticky;top:0;z-index:1;background:var(--bbs-bg);backdrop-filter:blur(18px);border-radius:14px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;margin:14px 0}
+.modules button,footer button,.record-tools>button {background:transparent;border:1px solid transparent;padding:4px;color:var(--bbs-ink-soft);font-size:13px}
+.modules button {flex-direction:column;min-height:62px;border-radius:13px}
+.modules button:nth-child(2),.modules button:nth-child(5) {--tone:color-mix(in srgb,#9181b4 65%,var(--bbs-ink))}
+.modules button:nth-child(3) {--tone:var(--bbs-ink-soft)}
+.anchors-page button[aria-pressed=true] {color:var(--tone);font-weight:650;background:var(--bbs-surface);border-color:var(--bbs-line-strong);box-shadow:0 3px 9px #243c6110}
+.sheet {background:var(--bbs-surface);border:1px solid var(--bbs-line);border-radius:16px;padding:14px;margin:10px 0;overflow-wrap:anywhere;backdrop-filter:blur(14px)}
+.sheet h3 {margin:0 0 8px;font-size:16px}
+.module-title {background:var(--bbs-accent-soft);margin:-14px -14px 0!important;padding:14px;border-radius:16px 16px 0 0}
+.sheet article strong,.record-tools>button {color:var(--tone)}
+.sheet article p {margin:6px 0;line-height:1.65}
+.record-tools {align-items:start;flex-direction:row-reverse}
+.record-tools details[open] {width:100%}
+.record-tools summary {min-height:40px;padding:9px 0;color:var(--bbs-ink-soft);font-size:13px}
+.add-field {border:0;padding:0;justify-content:space-between}
+.enable {padding:10px 0}
+footer {z-index:1;position:sticky;bottom:0;border-top:1px solid var(--bbs-line);background:var(--bbs-surface);backdrop-filter:blur(16px);border-radius:12px;padding:4px;gap:0}
+@media(max-width:370px){footer button {font-size:12px;gap:2px}.anchors-page{padding:8px}}
 </style>

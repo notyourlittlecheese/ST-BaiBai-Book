@@ -3,6 +3,7 @@ import SummaryPolicy from '@/components/SummaryPolicy.vue';
 import Collapsible from '@/components/Collapsible.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import BbsSelect from '@/components/BbsSelect.vue';
+import ModelPicker from '@/components/ModelPicker.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { fetchModels, testChannel } from '@/api/client';
@@ -122,7 +123,7 @@ function reuseChannel(event: Event) {
   if (!source || !editingChannel.value) return;
   const newId = editingChannel.value.id;
   editingChannel.value = { ...cloneChannel(source), id: newId, name: source.name + ' · 新模型', model: '' };
-  modelQuery.value = ''; showKey.value = false;
+  showKey.value = false;
 }
 function openChannel(id: string, scope: ChannelScope = 'api') {
   const src = channelsOf(scope).find(c => c.id === id);
@@ -241,37 +242,11 @@ async function pullModels(ch: ApiChannel) {
 }
 
 /* —— 模型可搜索下拉(combobox):输入框既是当前值也是过滤词,聚焦弹出过滤列表 —— */
-const modelMenuOpen = ref(false);
-const modelQuery = ref(''); // 聚焦后用户输入的过滤词;失焦时清空
 // 已拉取到的当前渠道模型列表
 const modelList = computed<string[]>(() => {
   const id = editingChannel.value?.id;
   return id ? models.value[id] ?? [] : [];
 });
-// 过滤:有 query 按子串(大小写不敏感)过滤;为空则显示全部。性能上限 200 条,避免超长列表卡顿。
-const filteredModels = computed<string[]>(() => {
-  const q = modelQuery.value.trim().toLowerCase();
-  const list = modelList.value;
-  const out = q ? list.filter(m => m.toLowerCase().includes(q)) : list;
-  return out.slice(0, 200);
-});
-function openModelMenu() {
-  modelQuery.value = '';
-  modelMenuOpen.value = true;
-}
-function pickModel(m: string) {
-  if (editingChannel.value) editingChannel.value.model = m;
-  modelMenuOpen.value = false;
-  modelQuery.value = '';
-}
-// 失焦延迟关闭,让 option 的 mousedown/click 先生效
-function closeModelMenuSoon() {
-  setTimeout(() => {
-    modelMenuOpen.value = false;
-    modelQuery.value = '';
-  }, 150);
-}
-
 /* —— 自定义提示词:列表(摘要/总结/破限/时间标签),点开在弹窗里编辑大文本 —— */
 type PromptKey = 'summary' | 'resummary' | 'resummary2' | 'jailbreak' | 'timeTag';
 interface PromptMeta {
@@ -371,8 +346,6 @@ const vecModels = ref<Record<VectorRole, string[]>>({ embedding: [], rerank: [],
 const vecLoadingModels = ref<Record<VectorRole, boolean>>({ embedding: false, rerank: false, queryRewrite: false });
 const vecModelMsg = ref<Record<VectorRole, string>>({ embedding: '', rerank: '', queryRewrite: '' });
 // combobox:当前展开的角色(null=都收起)+ 过滤词
-const vecModelMenuOpen = ref<VectorRole | null>(null);
-const vecModelQuery = ref('');
 
 async function pullVecModels(role: VectorRole) {
   // 解析回落后的地址/密钥:rerank/query 留空时自动用 Embedding 的去拉(模型仍写回本角色)
@@ -394,28 +367,6 @@ async function pullVecModels(role: VectorRole) {
     vecLoadingModels.value[role] = false;
   }
 }
-function filteredVecModels(role: VectorRole): string[] {
-  const q = vecModelQuery.value.trim().toLowerCase();
-  const list = vecModels.value[role] ?? [];
-  const out = q ? list.filter(m => m.toLowerCase().includes(q)) : list;
-  return out.slice(0, 200);
-}
-function openVecModelMenu(role: VectorRole) {
-  vecModelQuery.value = '';
-  vecModelMenuOpen.value = role;
-}
-function pickVecModel(role: VectorRole, m: string) {
-  apiSettings.vector[role].model = m;
-  vecModelMenuOpen.value = null;
-  vecModelQuery.value = '';
-}
-function closeVecModelMenuSoon() {
-  setTimeout(() => {
-    vecModelMenuOpen.value = null;
-    vecModelQuery.value = '';
-  }, 150);
-}
-
 /* —— 向量后端类型:'backend' 柏宝库后端 / 'local' 本地降级;探测一次,展示当前在用哪个。 —— */
 const vecBackend = ref<'backend' | 'local' | 'unknown'>('unknown');
 async function refreshVecBackend(): Promise<void> {
@@ -1339,38 +1290,7 @@ function exportPublicApiDocument() {
 
           <!-- 模型:三个角色各自独立(embedding/rerank/query 模型本就不同),都要单独选,从不复用。
                拉取走「该角色的地址/密钥」,留空则自动用 Embedding 的地址/密钥去拉。 -->
-          <label class="bbs-modal-field">
-            <span class="bbs-modal-label">模型</span>
-            <div class="bbs-model-row">
-              <div class="bbs-combo">
-                <input
-                  v-model="apiSettings.vector[role.key].model"
-                  class="bbs-input"
-                  :placeholder="(vecModels[role.key]?.length) ? '搜索或输入模型名…' : '模型名,或点右侧拉取'"
-                  :disabled="!apiSettings.vector.enabled"
-                  @focus="openVecModelMenu(role.key)"
-                  @input="vecModelQuery = apiSettings.vector[role.key].model; vecModelMenuOpen = role.key"
-                  @blur="closeVecModelMenuSoon"
-                />
-                <span
-                  v-if="vecModels[role.key]?.length"
-                  class="bbs-combo-caret"
-                  :class="{ 'is-open': vecModelMenuOpen === role.key }"
-                  aria-hidden="true"
-                />
-                <ul v-if="vecModelMenuOpen === role.key && vecModels[role.key]?.length" class="bbs-combo-menu">
-                  <li v-if="!filteredVecModels(role.key).length" class="bbs-combo-empty">无匹配模型</li>
-                  <li
-                    v-for="m in filteredVecModels(role.key)"
-                    :key="m"
-                    class="bbs-combo-item"
-                    :class="{ 'is-active': m === apiSettings.vector[role.key].model }"
-                    @mousedown.prevent="pickVecModel(role.key, m)"
-                  >
-                    {{ m }}
-                  </li>
-                </ul>
-              </div>
+          <ModelPicker v-model="apiSettings.vector[role.key].model" :models="vecModels[role.key] ?? []" :disabled="!apiSettings.vector.enabled">
               <button
                 class="bbs-icon-mini"
                 type="button"
@@ -1380,8 +1300,7 @@ function exportPublicApiDocument() {
               >
                 <Icon name="refresh" />
               </button>
-            </div>
-          </label>
+          </ModelPicker>
           <p v-if="vecModelMsg[role.key]" class="bbs-field-hint">{{ vecModelMsg[role.key] }}</p>
 
           <!-- 超时/重试(+ Query 重写的最大 token):各角色独立(默认 embedding 10s / rerank 20s / query 90s),不随地址复用回落。
@@ -1829,34 +1748,7 @@ function exportPublicApiDocument() {
             </button>
           </div>
         </label>
-        <label class="bbs-modal-field">
-          <span class="bbs-modal-label">模型</span>
-          <div class="bbs-model-row">
-            <!-- 可搜索 combobox:已拉取到模型列表时,聚焦弹出过滤菜单;没列表时就是普通输入框 -->
-            <div class="bbs-combo">
-              <input
-                v-model="editingChannel.model"
-                class="bbs-input"
-                :placeholder="modelList.length ? '搜索或输入模型名…' : '模型名,如 gpt-4o-mini'"
-                @focus="openModelMenu"
-                @input="modelQuery = editingChannel.model; modelMenuOpen = true"
-                @blur="closeModelMenuSoon"
-              />
-              <!-- 自绘下拉三角(纯装饰,pointer-events:none → 点击穿透到输入框照常聚焦展开);仅在有可选模型时显示 -->
-              <span v-if="modelList.length" class="bbs-combo-caret" :class="{ 'is-open': modelMenuOpen }" aria-hidden="true" />
-              <ul v-if="modelMenuOpen && modelList.length" class="bbs-combo-menu">
-                <li v-if="!filteredModels.length" class="bbs-combo-empty">无匹配模型</li>
-                <li
-                  v-for="m in filteredModels"
-                  :key="m"
-                  class="bbs-combo-item"
-                  :class="{ 'is-active': m === editingChannel.model }"
-                  @mousedown.prevent="pickModel(m)"
-                >
-                  {{ m }}
-                </li>
-              </ul>
-            </div>
+        <ModelPicker v-model="editingChannel.model" :models="modelList">
             <button
               class="bbs-icon-mini"
               type="button"
@@ -1866,8 +1758,7 @@ function exportPublicApiDocument() {
             >
               <Icon name="refresh" />
             </button>
-          </div>
-        </label>
+        </ModelPicker>
         <div class="bbs-channel-row">
           <label class="bbs-mini-field">
             <span>温度</span>
@@ -2375,72 +2266,6 @@ function exportPublicApiDocument() {
   background-position: right 8px center;
   background-size: 14px;
 }
-/* —— 模型可搜索 combobox —— */
-.bbs-combo {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-}
-.bbs-combo .bbs-input {
-  width: 100%;
-  padding-right: 26px; /* 给右侧自绘三角让位,文字不压到箭头 */
-}
-/* 自绘下拉三角:与原生 <select> 同款 SVG,贴右侧居中;展开时翻转。装饰元素不拦点击 */
-.bbs-combo-caret {
-  position: absolute;
-  top: 50%;
-  right: 8px;
-  width: 14px;
-  height: 14px;
-  transform: translateY(-50%);
-  pointer-events: none;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M6 9.5 12 15.5 18 9.5'/></svg>");
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: 14px;
-  transition: transform 0.15s ease;
-}
-.bbs-combo-caret.is-open {
-  transform: translateY(-50%) rotate(180deg);
-}
-/* 过滤菜单:绝对定位贴在输入框下方,限高滚动,长列表不撑爆弹窗 */
-.bbs-combo-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  z-index: 6;
-  list-style: none;
-  margin: 0;
-  padding: 4px;
-  max-height: 220px;
-  overflow-y: auto;
-  background: var(--bbs-surface);
-  border: 1px solid var(--bbs-line-strong);
-  border-radius: var(--bbs-radius-sm);
-  box-shadow: var(--bbs-shadow);
-}
-.bbs-combo-item {
-  padding: 7px 9px;
-  border-radius: var(--bbs-radius-sm);
-  font-size: 12.5px;
-  color: var(--bbs-ink);
-  cursor: pointer;
-  word-break: break-all;
-}
-.bbs-combo-item:hover {
-  background: var(--bbs-surface-2);
-}
-.bbs-combo-item.is-active {
-  color: var(--bbs-accent);
-  font-weight: 600;
-}
-.bbs-combo-empty {
-  padding: 7px 9px;
-  font-size: 12px;
-  color: var(--bbs-ink-muted);
-}
-
 /* 小一号按钮:用于「添加渠道」等次级操作 */
 .bbs-btn-sm {
   padding: 6px 11px;
