@@ -19,6 +19,7 @@ import { reactive, watch } from 'vue';
 import { getSummaryPolicy } from './schedule';
 import { planAutomaticSummary } from './summaryPolicy';
 import { traceApi, mainApiIdentity, type ApiActivity } from '@/api/activity';
+import { cognitionMergeRule } from './anchors';
 import { anchors, anchorPrompt, receiveAnchors, parseAnchorProposal, sources as anchorSources, syncAnchors, type Data } from './anchors';
 import { replay as replayAnchors, type Proposal as AnchorProposal } from './anchors/model';
 import { beginAnchorBatch, endAnchorBatch, activeSources as anchorActiveSources } from './anchors';
@@ -1919,7 +1920,7 @@ export async function checkResummary(signal?: AbortSignal): Promise<number> {
     const batch = roots.slice(0, threshold);
     const content = joinNodesForResummary(batch);
     // 传**输出层级**(level+1):L1(普通总结,300-500字)/ L2+(二次总结,字数随输入动态)
-    const prompt = buildResummaryPrompt({ user: ctx.name1, char: ctx.name2, content, level: level + 1 });
+    const prompt = buildResummaryPrompt({ user: ctx.name1, char: ctx.name2, content, level: level + 1 }) + cognitionMergeRule();
 
     try {
       const jb = apiSettings.prompts.jailbreak.trim() || JAILBREAK_PROMPT;
@@ -2075,7 +2076,7 @@ export async function summarizeSelected(nodeIds: string[]): Promise<{ made: numb
 
   const level = Math.max(...picked.map(n => n.level)) + 1;
   const content = joinNodesForResummary(picked);
-  const prompt = buildResummaryPrompt({ user: ctx.name1, char: ctx.name2, content, level });
+  const prompt = buildResummaryPrompt({ user: ctx.name1, char: ctx.name2, content, level }) + cognitionMergeRule();
 
   busy = true;
   engineState.running = true;

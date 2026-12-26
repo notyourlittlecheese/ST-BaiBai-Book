@@ -3,7 +3,13 @@ import { getContext } from '@/st/context';
 import { getLeaf, leafValid } from '../apply';
 import { memory } from '../store';
 import { emptyData, replay, render, policy, validSource, signature, sourceRef, MODULES, FIELDS, ENUMS, type Data, type Entry, type Event, type Module, type Proposal, type Source } from './model';
+import { defaults, entryFor, instruction, settings, tracked, tracking } from './cognition';
 export * from './model';
+export function cognitionMergeRule(): string {
+  syncAnchors();
+  const d = anchors.data;
+  return tracking(d) ? '\n' + (d.cognition!.rules.merge ?? defaults.merge) : '';
+}
 const KEY = 'bbs_highlight_anchors_v1';
 export const anchors = reactive({ chatId: '', data: emptyData(), pending: [] as Proposal[], error: '', reviewOpen: false, running: false, progress: '' });
 let metadata: unknown;
@@ -56,6 +62,7 @@ export function syncAnchors(): void {
     anchors.chatId = chatId;
     const stored = ctx?.chatMetadata?.[KEY] as Data | undefined;
     anchors.data = stored?.version === 1 ? JSON.parse(JSON.stringify(stored)) : emptyData();
+    anchors.data.cognition ??= settings(ctx?.name2?.trim());
     anchors.pending = []; anchors.error = ''; anchors.reviewOpen = false;
   }
   const active = activeSources();
@@ -126,9 +133,10 @@ export function anchorPrompt(floors: number[], historical = false, draft?: Data)
   }
   const before = historical ? activeSources() : activeSources().filter(s => s.floor < Math.min(...floors));
   if (!historical) data.events = data.events.filter(e => (e.position ?? Math.max(-1, ...e.sources.map(s => s.floor))) < Math.min(...floors));
-  return '\n\n' + ANCHOR_RULES + '\n当前任务实际来源楼号：' + JSON.stringify(floors)
+  const rule = instruction(data);
+  return '\n\n' + (rule ? ANCHOR_RULES.replace('四层','五层').replace('module仅限','原四层module为') : ANCHOR_RULES) + rule + '\n当前任务实际来源楼号：' + JSON.stringify(floors)
     + (historical ? '\n本次仅有用户校对摘要，允许以摘要为证据。' : '\n本次USER心理变化必须提供evidenceFloor及该用户楼原文片段。')
-    + '\n枚举：' + JSON.stringify(ENUMS) + '\n现有重点记录与权限（其中待审核记录仅供保持提案连贯，不代表已经生效）：' + JSON.stringify([...replay(data, before).values()].map(e => ({ ...e, ...policy(data, e) })));
+    + '\n枚举：' + JSON.stringify(ENUMS) + '\n现有重点记录与权限（其中待审核记录仅供保持提案连贯，不代表已经生效）：' + JSON.stringify([...replay(data, before).values()].filter(e => e.module !== 'cognition' || tracked(data,e)).map(e => ({ ...e, ...(e.actor ? { id: undefined } : {}), ...policy(data, e) })));
 }
 
 /** Validate independently of summary parsing: malformed optional anchors never repeat a paid summary. */
@@ -150,6 +158,20 @@ export function parseAnchorProposal(raw: unknown, floors: number[], historical =
   for (const c of changes) if (c?.module === 'long_term_timeline' && typeof c.id === 'string' && !existing.has(c.id)) ids.set(c.id, `evt_${uid()}`);
   const results: Proposal[] = [];
   for (const c of changes) {
+    if (c?.module === 'cognition') {
+      const entry = entryFor(c);
+      if (!entry || !tracked(data, entry) || !entry.via || !entry.date.trim() || policy(data, entry).control === 'LOCKED') continue;
+      const old = existing.get(entry.id);
+      if (old && old.value === entry.value && old.mode === entry.mode && old.via === entry.via) continue;
+      if (!Array.isArray(c.sourceFloors) || !c.sourceFloors.length || c.sourceFloors.some((n: number) => !floors.includes(n))) continue;
+      const refs = sources().filter(s => c.sourceFloors.includes(s.floor)).map(sourceRef);
+      if (refs.length !== new Set(c.sourceFloors).size || typeof c.evidence !== 'string' || !c.evidence.trim()) continue;
+      entry.ref = ids.get(c.ref) ?? (existing.get(c.ref)?.module === 'long_term_timeline' ? c.ref : old?.ref);
+      const event: Event = { id: uid(), entry, sources: refs, manual: false, order: nextOrder() + results.length };
+      if (!data.dismissed.includes(signature(event)) && !results.some(p => p.event.entry.id === entry.id))
+        results.push({ event, evidence: c.evidence, before: old?.value ?? null, proposed: entry.value, selected: true });
+      continue;
+    }
     if (!c || !MODULES.includes(c.module) || (c.value !== null && typeof c.value !== 'string') || c.remove) throw new Error('重点提案字段格式不合法');
     const module = c.module as Module;
     const key = typeof c.key === 'string' ? c.key : '';
@@ -216,6 +238,7 @@ function applyProposals(proposals: Proposal[], historical: boolean): void {
     proposals.sort((a, b) => Number(b.event.entry.module === 'long_term_timeline') - Number(a.event.entry.module === 'long_term_timeline'));
     for (const p of proposals) {
       const e = p.event.entry;
+      if (e.actor && (!tracked(anchors.data, e) || policy(anchors.data,e).control === 'LOCKED')) continue;
       if (!historical && policy(anchors.data, e).control === 'AUTO' && (!e.ref || applied.has(e.ref))) {
         anchors.data.events.push({ ...p.event, order: nextOrder() }); applied.add(e.id);
       } else {

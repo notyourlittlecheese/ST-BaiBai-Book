@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { heading } from '@/memory/anchors/cognition';
 import ModalMask from './ModalMask.vue';
 import { anchors, settlePending, cancelAnchorReview, FIELDS, LABELS } from '@/memory/anchors';
 import { refreshInjection } from '@/memory/inject';
@@ -16,7 +17,8 @@ function finish(accept: boolean) {
       <p>勾选表示采纳。未勾选保留原值；选择“清空”才会移除原值。依据仅在本次审核使用。</p>
       <p v-if="error" role="alert">{{ error }}</p>
       <article v-for="p in anchors.pending" :key="p.event.id">
-        <label><input v-model="p.selected" type="checkbox">采纳 {{ LABELS[p.event.entry.module] }} · {{ FIELDS[p.event.entry.key] || p.event.entry.id }}</label>
+        <label><input v-model="p.selected" type="checkbox">采纳 {{ LABELS[p.event.entry.module] }} · {{ p.event.entry.actor ? heading(p.event.entry) : FIELDS[p.event.entry.key] || p.event.entry.id }}</label>
+        <p v-if="p.event.entry.actor">{{ p.event.entry.date }} · {{ p.event.entry.via }}</p>
         <p>原值：{{ p.before || '空' }}</p>
         <textarea v-if="p.event.entry.value !== null" v-model="p.event.entry.value" aria-label="更新后的内容" rows="3" />
         <p v-else>新值：空（不发送）</p>

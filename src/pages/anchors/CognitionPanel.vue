@@ -1,0 +1,127 @@
+<script setup lang="ts">
+import { computed, nextTick, ref } from 'vue';
+import { anchors, manualEntry, policy, saveAnchors, setEntryPolicy, type Entry, type Control } from '@/memory/anchors';
+import { defaults, entryFor, heading, keys, modes, person, planView, ruleLabels, type PlanMode } from '@/memory/anchors/cognition';
+import { memory } from '@/memory/store';
+import { refreshInjection } from '@/memory/inject';
+
+const props = defineProps<{ entries: Entry[]; busy: boolean }>();
+const config = computed(() => anchors.data.cognition!);
+const name = ref('');
+const draft = ref<Partial<Entry>>();
+const editor = ref<HTMLElement[]>([]);
+async function edit(record: Partial<Entry>) {
+  draft.value = { ...record }; error.value = '';
+  await nextTick();
+  editor.value[0]?.scrollIntoView({ block: 'nearest' });
+}
+const error = ref('');
+const removing = ref('');
+const plans = computed(() => memory.plans.filter(p => p.status === 'open'));
+const records = (name: string) => props.entries.filter(e => e.module === 'cognition' && e.actor === name);
+const links = computed(() => props.entries.filter(e => e.module === 'long_term_timeline'));
+const save = () => { saveAnchors(); refreshInjection(); };
+function add() {
+  const actor = name.value.trim();
+  if (!actor || config.value.people.some(p => p.name === actor)) return;
+  config.value.people.push(person(actor)); name.value = ''; save();
+}
+function change(e: Entry, control: Control, visible: boolean) {
+  setEntryPolicy(e, control, visible); refreshInjection();
+}
+function commit() {
+  const edit = draft.value!;
+  const e = entryFor(edit);
+  if (!e) { error.value = '请填写内容。长期信息差还需填写私有主题。'; return; }
+  if (!edit.id && props.entries.some(x => x.id === e.id)) { error.value = '该字段或主题已有记录，请编辑原记录。'; return; }
+  if (edit.ref) e.ref = edit.ref;
+  if (!edit.id) anchors.data.policies[e.id] = { visible: true, control: 'LOCKED' };
+  manualEntry(e); draft.value = undefined; refreshInjection();
+}
+</script>
+<template>
+  <details v-if="config" class="cog">
+    <summary>角色认知与个人进度 · {{ config.enabled ? '已启用' : '已关闭' }}</summary>
+    <fieldset :disabled="busy">
+      <label><input type="checkbox" v-model="config.enabled" @change="save">启用角色认知与个人进度</label>
+      <p v-if="!anchors.data.enabled">请同时开启上方「启用重点提示」。</p>
+      <template v-if="config.enabled">
+        <label><input type="checkbox" v-model="config.display" @change="save">向正文发送认知与进度规则、角色记录及计划分级</label>
+        <label><input type="checkbox" v-model="config.updating" @change="save">随摘要维护，随总结保留知情边界</label>
+        <p>同时受上方总开关控制。只跟踪下列人物，不指定本轮视角。未知主题仅供审核和摘要维护，普通摘要仍包含叙述者知道的事实。</p>
+        <div class="row">
+          <input placeholder="角色或 NPC 全名" v-model="name" list="bbs-actors" @keydown.enter.prevent="add">
+          <datalist id="bbs-actors"><option v-for="n in memory.npcs" :key="n.name" :value="n.name" /></datalist>
+          <button type="button" @click="add" :disabled="!name.trim() || config.people.some(p=>p.name===name.trim())">添加人物</button>
+        </div>
+        <details v-for="(p,i) in config.people" :key="p.name">
+          <summary>{{ p.name }} · {{ records(p.name).length }} 条</summary>
+          <div class="row">
+            <label><input type="checkbox" v-model="p.visible" @change="save">向正文显示</label>
+            <label><input type="checkbox" v-model="p.knowledge" @change="save">更新认知</label>
+            <label><input type="checkbox" v-model="p.progress" @change="save">更新个人进度</label>
+            <button type="button" @click="config.people.splice(i,1); draft=undefined; save()">移出跟踪（保留记录）</button>
+          </div>
+          <article v-for="e in records(p.name)" :key="e.id">
+            <strong>{{ heading(e) }}</strong>
+            <p>{{ e.value }}</p>
+            <small>{{ [e.date,e.via].filter(Boolean).join(' · ') }} {{ anchors.data.events.filter(x=>x.entry.id===e.id).at(-1)?.sources.map(s=>'#'+s.floor).join(' ') }}</small>
+            <p v-if="e.ref">关联时间线 · {{ links.find(x=>x.id===e.ref)?.value || '来源已变化' }}</p>
+            <div class="row">
+              <label><input type="checkbox" :checked="policy(anchors.data,e).visible" @change="change(e,policy(anchors.data,e).control,($event.target as HTMLInputElement).checked)">向正文显示（未知除外）</label>
+              <select :value="policy(anchors.data,e).control" @change="change(e,($event.target as HTMLSelectElement).value as Control,policy(anchors.data,e).visible)">
+                <option value="LOCKED">仅手动</option><option value="SUGGEST">审核后更新</option><option value="AUTO">自动更新</option>
+              </select>
+              <button type="button" @click="edit(e)">编辑</button>
+              <button type="button" v-if="removing!==e.id" @click="removing=e.id">删除</button>
+              <template v-else><button type="button" @click="manualEntry(e,true); removing=''; refreshInjection()">确认删除</button><button type="button" @click="removing=''">取消</button></template>
+            </div>
+          </article>
+          <button type="button" @click="edit({actor:p.name,key:'thread',mode:'未知',date:memory.state.time,via:'手动'})">手动新增（默认锁定）</button>
+          <fieldset v-if="draft && draft.actor===p.name" ref="editor">
+            <legend>{{ p.name }} · {{ draft.id ? '编辑' : '新增' }}</legend>
+            <select v-model="draft.key" :disabled="!!draft.id"><option v-for="(label,k) in keys" :key="k" :value="k">{{ label }}</option></select>
+            <template v-if="draft.key==='thread'">
+              <input v-model="draft.topic" placeholder="私有主题，同一事件用同一名称" :disabled="!!draft.id" maxlength="120">
+              <select v-model="draft.mode" @change="draft.value==='未知' && (draft.value='')"><option v-for="m in modes" :key="m">{{ m }}</option></select>
+            </template>
+            <textarea v-if="draft.key!=='thread' || draft.mode!=='未知'" v-model="draft.value" rows="4" maxlength="800" placeholder="仅写本人所知、所信或已发生的进度" />
+            <input v-model="draft.date" placeholder="剧情时间"><input v-model="draft.via" placeholder="渠道或来源（仅维护用）">
+            <select v-model="draft.ref"><option :value="undefined">无关联时间线</option><option v-for="e in links" :key="e.id" :value="e.id">{{ e.date }} {{ e.value?.slice(0,36) }}</option></select>
+            <p v-if="error" role="alert">{{ error }}</p>
+            <div class="row"><button type="button" @click="commit">保存</button><button type="button" @click="draft=undefined">取消</button></div>
+          </fieldset>
+        </details>
+        <details>
+          <summary>计划显示 · {{ plans.length }} 项</summary>
+          <p>自动按剧情日期判断。明确日程过日后移出正文待办，结果留给剧情决定。无日期计划保留为背景。这里不改变计划的结案状态。</p>
+          <article v-for="p in plans" :key="p.id">
+            <p>{{ p.content }} {{ p.targetTime }}</p>
+            <select :value="config.plans[p.id] || 'auto'" @change="config.plans[p.id]=($event.target as HTMLSelectElement).value as PlanMode; save()">
+              <option value="auto">自动</option><option value="scheduled">单日日程</option><option value="background">长期背景</option><option value="active">保留待办</option>
+            </select>
+            {{ ({ past:'已过期，结果未定', background:'背景', active:'待办' })[planView(p,memory.state.time ?? '',config.plans[p.id])] }}
+          </article>
+        </details>
+        <details>
+          <summary>分开编辑提示词</summary>
+          <article v-for="(label,k) in ruleLabels" :key="k">
+            <label>{{ label }}</label>
+            <textarea rows="6" :value="config.rules[k] ?? defaults[k]" @change="config.rules[k]=($event.target as HTMLTextAreaElement).value; save()" />
+            <button type="button" @click="delete config.rules[k]; save()">恢复默认</button>
+          </article>
+        </details>
+      </template>
+    </fieldset>
+  </details>
+</template>
+<style scoped>
+.cog { margin:14px 0; overflow-wrap:anywhere; }
+fieldset { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:10px; padding:12px; margin:10px 0; border:1px solid var(--bbs-line); border-radius:10px; }
+summary { cursor:pointer; padding:8px 0; font-weight:600; }
+article { border-top:1px solid var(--bbs-line); padding:10px 0; }
+p { margin:6px 0; white-space:pre-wrap; }
+.row,label { display:flex; flex-wrap:wrap; gap:7px; align-items:center; margin:6px 0; }
+button,select,textarea,input:not([type=checkbox]) { box-sizing:border-box; max-width:100%; min-width:0; padding:8px; background:var(--bbs-surface-2); color:var(--bbs-ink); border:1px solid var(--bbs-line); border-radius:7px; }
+textarea { width:100%; }
+</style>

@@ -22,7 +22,8 @@ import { pendingAiFloors } from './engine';
 import { compactTimeLabel, formatRange, latestStoryTime, splitTimeLabel, timeTagPrompt } from './timeTag';
 import { relativeTimeLabel, weekdayLabel, ageDisplay, calculateRelativeDays } from './timeRel';
 import { selectViewNodes, selectLifeDetailsForInjection, type ViewNode } from './select';
-import { anchorText } from './anchors';
+import { anchors, anchorText, syncAnchors } from './anchors';
+import { planView, showing } from './anchors/cognition';
 import type { LeafExtra, MemItem, MemLifeDetail, MemNpc, MemProtagonist, MemScene, MemSummary, SceneFocus } from './types';
 
 // 摘要页列表复用同一套选择逻辑,经此 re-export(纯算法在 select.ts,零依赖、可单测)
@@ -609,9 +610,12 @@ export function buildStateInjectionText(): string {
     if (npcBlock) st.push(`NPC名册:\n${npcBlock}`);
   }
 
-  const openPlans = memory.plans
-    .filter(p => p.status === 'open')
-    .map(p => ({ kind: p.kind, content: p.content, createdTime: p.createdTime, targetTime: p.targetTime }));
+  syncAnchors();
+  const perspective = showing(anchors.data);
+  const openPlans = memory.plans.filter(p => p.status === 'open').flatMap(p => {
+    const view = perspective ? planView(p, memory.state.time ?? '', anchors.data.cognition!.plans[p.id]) : 'active';
+    return view === 'past' ? [] : [{ ...p, content: view === 'background' ? '〔背景·无需催办〕' + p.content : p.content }];
+  });
   st.push(`未了结的计划/悬念:\n${fmtPlans(openPlans)}`);
 
   // 近期已完成的计划/悬念:防 AI 把刚了结的当未完成又去推进。与副API摘要同口径,只差截止点

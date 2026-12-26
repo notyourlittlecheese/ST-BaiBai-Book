@@ -1,3 +1,6 @@
+import { person, planView } from './cognition';
+import { cognitionMergeRule } from './index';
+import { buildStateInjectionText } from '../inject';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/memory/vector', () => ({ scheduleVectorIndex: vi.fn() }));
 import { anchors, syncAnchors, receiveAnchors, anchorEntries, settlePending, reviewBeforeGeneration, cancelAnchorReview, parseAnchorProposal, beginAnchorBatch, endAnchorBatch, setEntryPolicy, anchorText, anchorPrompt } from './index';
@@ -22,6 +25,97 @@ const relation = () => ({ changes: [
   { module: 'relationship_status', key: 'UserToChar', value: '委屈', ref: 'new1', evidence: '我很委屈。', evidenceFloor: 0 },
 ] });
 afterEach(() => { cancelAnchorReview(); endAnchorBatch(false); discardAnchorInitialization(); vi.unstubAllGlobals(); });
+describe('character perspective and independent progress', () => {
+  const change = { module: 'cognition', key: 'thread', actor: 'C', topic: '私密聚餐', mode: '未知', value: '错误泄漏', via: '私密渠道', date: '2026/3/7', sourceFloors: [1], evidence: '正文依据' };
+  it('gates maintenance, body and consolidation separately and isolates chats', () => {
+    const ctx = setup();
+    const config = anchors.data.cognition!;
+    expect(anchorPrompt([1])).not.toContain('cognition');
+    expect(cognitionMergeRule()).toBe('');
+    expect(parseAnchorProposal({ changes: [change] }, [1])).toEqual([]);
+    config.enabled = true;
+    config.people.push(person('NPC'));
+    receiveAnchors({ changes: [change, { ...change, actor: 'NPC', mode: '部分', value: '只知道在国外' }] }, [1]);
+    expect(anchors.pending).toHaveLength(2);
+    expect(anchorText()).not.toContain('只知道在国外');
+    settlePending(true);
+    expect(anchorPrompt([2])).toContain(change.topic);
+    expect(anchorText()).toContain('只知道在国外');
+    expect(anchorText()).not.toMatch(/私密聚餐|私密渠道|错误泄漏|正文依据|cog:/);
+    config.display = false;
+    expect(anchorText()).toBe('');
+    expect(cognitionMergeRule()).toContain('知情人');
+    config.updating = false;
+    expect(anchorPrompt([2])).not.toMatch(/私密聚餐|cognition/);
+    config.display = true;
+    expect(anchorText()).toContain('只知道在国外');
+    ctx.chatMetadata = {}; syncAnchors();
+    expect(anchorText()).toBe('');
+  });
+  it('requires tracked actor, source, evidence and permission, and replays progress', () => {
+    setup(); const config = anchors.data.cognition!; config.enabled = true;
+    const activity = { ...change, key: 'activity', value: '准备演讲' };
+    config.people[0].progress = false;
+    expect(parseAnchorProposal({ changes:[activity] }, [1])).toEqual([]);
+    config.people[0].progress = true;
+    for (const invalid of [{ actor:'A' }, { via:'' }, { evidence:'' }, { sourceFloors:[4] }]) {
+      expect(parseAnchorProposal({ changes:[{ ...activity, ...invalid }] }, [1])).toEqual([]);
+    }
+    receiveAnchors({ changes:[activity] }, [1]);
+    expect(anchors.pending).toHaveLength(0);
+    expect(anchorText()).toContain('准备演讲');
+    expect(anchorText()).not.toContain('私密聚餐');
+    expect(parseAnchorProposal({ changes:[{ ...activity, date:'2026/3/11' }] }, [1])).toEqual([]);
+    deleteLeafAt(1);
+    expect(anchorText()).not.toContain('准备演讲');
+  });
+  it('maintains one private topic across historical review, mistaken belief and disclosure', () => {
+    setup(); anchors.data.cognition!.enabled = true;
+    receiveAnchors({changes:[{ ...change, mode:'误认', value:'去了波士顿' }]}, [1], true);
+    expect(anchorText()).not.toContain('波士顿');
+    settlePending(true);
+    expect(anchorText()).toContain('本人相信');
+    receiveAnchors({changes:[{ ...change, mode:'已知', value:'到了纽约', via:'当面告知' }]}, [1]);
+    expect(anchorText()).toContain('波士顿');
+    settlePending(true);
+    expect(anchorEntries()).toHaveLength(1);
+    expect(anchorText()).toContain('到了纽约');
+    expect(anchorText()).not.toMatch(/私密聚餐|波士顿/);
+  });
+  it('keeps a locked thread private across a proposed disclosure', () => {
+    setup(); anchors.data.cognition!.enabled = true;
+    receiveAnchors({changes:[change]}, [1]); settlePending(true);
+    setEntryPolicy(anchorEntries()[0], 'LOCKED', true);
+    receiveAnchors({changes:[{...change,mode:'已知',value:'已获告知'}]}, [1]);
+    expect(anchors.pending).toHaveLength(0);
+    expect(anchorText()).not.toContain('已获告知');
+  });
+  it('ages scheduled events only in the body, preserving deadlines and manual choices', () => {
+    setup(); const config = anchors.data.cognition!;
+    const p = { id:'m', kind:'plan', status:'open', content:'参加部门会议', targetTime:'2026/3/8', createdAt:0 } as const;
+    const now = '2026年3月11日';
+    expect(planView(p, '2026/03/08 23:00')).toBe('active');
+    expect(planView(p, now)).toBe('past');
+    expect(planView({...p,content:'提交会议报告'},now)).toBe('active');
+    expect(planView({...p,content:'开会前交材料'},now)).toBe('active');
+    expect(planView({...p,targetTime:'2026/3/8-3/12'},now)).toBe('active');
+    expect(planView({...p,targetTime:'2026-03-08 下午3点'},now)).toBe('past');
+    expect(planView({...p,targetTime:'待定'},now)).toBe('background');
+    expect(planView({...p,targetTime:'2026/3/8至2026/3/14'},now)).toBe('active');
+    const previous = [memory.plans, memory.state.time, apiSettings.summaryOnlyMode] as const;
+    try {
+      apiSettings.summaryOnlyMode = false; memory.state.time = now;
+      memory.plans = [p,{...p,id:'u',content:'学习法语',targetTime:undefined}];
+      expect(buildStateInjectionText()).toContain(p.content);
+      config.enabled = true;
+      expect(buildStateInjectionText()).not.toContain(p.content);
+      expect(buildStateInjectionText()).toContain('背景·无需催办〕学习法语');
+      expect(memory.plans[0].status).toBe('open');
+      config.plans.m = 'active';
+      expect(buildStateInjectionText()).toContain(p.content);
+    } finally { [memory.plans,memory.state.time,apiSettings.summaryOnlyMode] = previous; }
+  });
+});
 describe('highlight validation, settlement and real source integration', () => {
   it('AUTO scene writes without pending evidence and deleting summary rolls it back', () => {
     const ctx = setup(); receiveAnchors(scene(), [1]);

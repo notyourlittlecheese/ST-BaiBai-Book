@@ -7,7 +7,7 @@ export function canonical(value: any): string {
   if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
   return JSON.stringify(value);
 }
-const protectedKeys = new Set(['id', 'name', 'key', 'kind', 'module', 'ref', 'control', 'level', 'childIds', 'createdAt', 'updatedAt', 'resolvedAt', 'ageTime', 'status', 'outcome', 'timeStart', 'timeEnd', 'timeLabel', 'path', 'parentId', 'locationPath']);
+const protectedKeys = new Set(['id', 'name', 'key', 'actor', 'topic', 'mode', 'via', 'kind', 'module', 'ref', 'control', 'level', 'childIds', 'createdAt', 'updatedAt', 'resolvedAt', 'ageTime', 'status', 'outcome', 'timeStart', 'timeEnd', 'timeLabel', 'path', 'parentId', 'locationPath']);
 function validateValue(before: any, after: any, path: string, free = false): void {
   if (before === null || typeof before !== 'object') {
     if (typeof before !== typeof after || (before === null && after !== null) || (typeof after === 'number' && !Number.isFinite(after))) throw new Error(`${path}：数据类型发生变化`);

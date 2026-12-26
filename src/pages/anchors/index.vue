@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { heading } from '@/memory/anchors/cognition';
+import CognitionPanel from './CognitionPanel.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { anchors, syncAnchors, saveAnchors, anchorEntries, anchorText, newEntry, manualEntry, setEntryPolicy, policy, sources, activeSources, orphanedManual, MODULES, LABELS, FIELDS, ENUMS, render, type Entry, type Module, type Control } from '@/memory/anchors';
 import { derivedMeta, memory } from '@/memory/store';
@@ -101,6 +103,7 @@ async function initialize() {
     <p>实际准备发送：{{ total.length }} 字符 · 估算 {{ estimate(total) }} tokens（不含酒馆模板，模型分词可能不同）</p>
     <p v-if="error || anchors.error" role="alert">{{ error || anchors.error }}</p>
     <button v-if="anchors.pending.length" type="button" @click="anchors.reviewOpen = true">审核 {{ anchors.pending.length }} 项更新</button>
+    <CognitionPanel :key="anchors.chatId" :entries="entries" :busy="busy" />
     <details><summary>从已校对摘要初始化／补充</summary>
       <p>优先读取完整覆盖所选楼层的最高层总结，其余用单楼摘要补齐，不重复发送。按历史文本总量分批，不限制条数；每批连同累积重点和规则一起请求。全部完成后统一审核。</p>
       <p>切换插件页或关闭面板不会停止任务。失败／停止后可续跑，已完成批次不重复请求；未完成批次重试仍会产生费用。刷新酒馆页面会丢失临时进度和待审核提案。</p>
@@ -140,7 +143,7 @@ async function initialize() {
     <ModalMask :open="!!linked" @close="linked = null">
     <fieldset v-if="linked" class="anchor-dialog" role="dialog" aria-modal="true" aria-label="关联状态显示设置" :disabled="busy"><legend>选择仍要向正文显示的关联状态</legend>
       <p>将隐藏：{{ linked.value }}。以下未勾选项也会隐藏，来源仍保留。</p>
-      <label v-for="e in linkedEntries" :key="e.id"><input v-model="keep" type="checkbox" :value="e.id">向正文显示 {{ FIELDS[e.key] || e.key }}：{{ e.value }}</label>
+      <label v-for="e in linkedEntries" :key="e.id"><input v-model="keep" type="checkbox" :value="e.id">向正文显示 {{ e.actor ? heading(e) : FIELDS[e.key] || e.key }}：{{ e.value }}</label>
       <button type="button" @click="applyLinked">确认显示选择</button><button type="button" @click="linked = null">取消</button>
     </fieldset>
     </ModalMask>
@@ -161,7 +164,7 @@ async function initialize() {
         <details><summary>来源与引用</summary><p>引用：{{ e.ref || '无' }}{{ e.ref && !entries.some(x => x.id === e.ref) ? '（来源已失效）' : '' }}</p><p v-for="s in anchors.data.events.filter(x => x.entry.id === e.id).at(-1)?.sources ?? []" :key="s.id">{{ s.id.startsWith('input:') ? '用户原文' : '摘要' }}来源 #{{ s.floor }} · {{ s.id }}</p></details>
       </article>
     </section>
-    <details v-if="orphaned.length"><summary>{{ orphaned.length }} 项手工／锁定记录的来源已变化</summary><p>这些记录未自动撤销。请检查当前内容；不需要时手动删除。</p><p v-for="e in orphaned" :key="e.id">{{ FIELDS[e.entry.key] || e.entry.id }}：{{ e.entry.value }}</p></details>
+    <details v-if="orphaned.length"><summary>{{ orphaned.length }} 项手工／锁定记录的来源已变化</summary><p>这些记录未自动撤销。请检查当前内容；不需要时手动删除。</p><p v-for="e in orphaned" :key="e.id">{{ e.entry.actor ? heading(e.entry) : FIELDS[e.entry.key] || e.entry.id }}：{{ e.entry.value }}</p></details>
     <details><summary>本次重点注入预览</summary><pre>{{ total || '未注入' }}</pre></details>
   </section>
 </template>
