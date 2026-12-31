@@ -9,6 +9,7 @@ export interface ApiActivity {
   model: string;
   responseModel?: string;
   outcome?: string;
+  sources?: string;
   at: number;
   duration: number;
   status: '进行中' | '成功' | '失败' | '已取消';

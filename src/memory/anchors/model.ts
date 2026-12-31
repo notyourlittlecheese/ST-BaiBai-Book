@@ -41,11 +41,14 @@ export function validSource(source: Source, sources: Source[]): boolean {
   return sources.some(s => s.id === source.id && (source.fingerprint ? source.fingerprint === fingerprint(s.text) : s.text === source.text));
 }
 export function replay(data: Data, sources: Source[]): Map<string, Entry> {
-  const result = new Map<string, Entry>();
+  return new Map([...replayEvents(data, sources)].map(([id, event]) => [id, { ...event.entry }]));
+}
+export function replayEvents(data: Data, sources: Source[]): Map<string, Event> {
+  const result = new Map<string, Event>();
   for (const event of [...data.events].sort((a, b) => (a.position ?? Math.max(-1, ...a.sources.map(s => s.floor))) - (b.position ?? Math.max(-1, ...b.sources.map(s => s.floor))) || a.order - b.order)) {
     if (!event.manual && !event.sources.every(s => validSource(s, sources))) continue;
     if (event.remove) result.delete(event.entry.id);
-    else result.set(event.entry.id, { ...event.entry });
+    else result.set(event.entry.id, event);
   }
   return result;
 }

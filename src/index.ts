@@ -1,6 +1,6 @@
 import { hydrateSettings } from '@/api/settings';
 import { bindEngine, handleGenerationIntercept } from '@/memory/engine';
-import { runVectorRecall, shouldRecallForType } from '@/memory/vector/recall';
+import { clearRecallInjection, runVectorRecall, shouldRecallForType } from '@/memory/vector/recall';
 import { refreshInjection } from '@/memory/inject';
 import { beginInjection, recordSlots, finishInjection, registerInjectionSnapshot } from '@/public/injection';
 import { anchors, reviewBeforeGeneration } from '@/memory/anchors';
@@ -37,6 +37,7 @@ const HOST_ID = 'bbs-app-host';
   abort: (immediately: boolean) => void,
   type: string | undefined,
 ): Promise<void> => {
+  if (type === 'continue') clearRecallInjection();
   const generationId = beginInjection(type);
   try {
     // 先走积压拦截:返回 true = 已 abort 本次生成,无需召回(生成不会发生)。

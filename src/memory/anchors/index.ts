@@ -1,8 +1,9 @@
+import { readableBody } from '../rawAccess';
 import { reactive } from 'vue';
 import { getContext } from '@/st/context';
 import { getLeaf, leafValid } from '../apply';
 import { memory } from '../store';
-import { emptyData, replay, render, policy, validSource, signature, sourceRef, MODULES, FIELDS, ENUMS, type Data, type Entry, type Event, type Module, type Proposal, type Source } from './model';
+import { emptyData, replay, replayEvents, render, policy, validSource, signature, sourceRef, MODULES, FIELDS, ENUMS, type Data, type Entry, type Event, type Module, type Proposal, type Source } from './model';
 import { defaults, entryFor, instruction, settings, tracked, tracking } from './cognition';
 export * from './model';
 export function cognitionMergeRule(): string {
@@ -85,7 +86,7 @@ export function anchorText(): string {
 }
 export function orphanedManual(): Event[] {
   const active = activeSources();
-  return anchors.data.events.filter(e => e.manual && e.sources.some(s => !validSource(s, active)));
+  return [...replayEvents(anchors.data, active).values()].filter(e => e.manual && e.sources.some(s => !validSource(s, active)));
 }
 let idSequence = 0;
 // Mobile ST is often served over plain HTTP, where randomUUID may not exist.
@@ -96,6 +97,31 @@ export function manualEntry(entry: Entry, remove = false): void {
   if (remove && last) anchors.data.dismissed.push(signature(last));
   // A manual edit is an explicit version change; old proposals must be reviewed again.
   anchors.pending = anchors.pending.filter(p => p.event.entry.id !== entry.id);
+  saveAnchors();
+}
+/** Move a private topic as one manual revision; never overwrite another actor's version. */
+export function moveThread(from: string, entry: Entry): void {
+  syncAnchors();
+  const data = anchors.data;
+  const current = replayEvents(data, activeSources());
+  const old = current.get(from);
+  if (!old || old.entry.key !== 'thread' || old.entry.module !== 'cognition' ||
+    entry.key !== 'thread' || entry.module !== 'cognition' || entry.topic !== old.entry.topic ||
+    entryFor(entry)?.id !== entry.id || !data.cognition?.people.some(p => p.name === entry.actor))
+    throw new Error('原记录或跟踪人物已变化，请重新选择。');
+  if (current.has(entry.id) || anchors.pending.some(p => p.event.entry.id === entry.id))
+    throw new Error('该人物已有同名主题或待审核提案，未覆盖。');
+  const order = nextOrder();
+  const position = (getContext()?.chat?.length ?? 0) - 0.5;
+  const base = { manual: true, position, sources: old.sources };
+  data.policies[entry.id] = { ...policy(data, old.entry) };
+  delete data.policies[from];
+  data.events.push(
+    { ...base, id: uid(), entry: { ...old.entry }, order, remove: true },
+    { ...base, id: uid(), entry: { ...entry }, order: order + 1 },
+  );
+  data.dismissed.push(signature(old));
+  anchors.pending = anchors.pending.filter(p => p.event.entry.id !== from);
   saveAnchors();
 }
 function nextOrder(): number { return Math.max(0, ...anchors.data.events.map(e => e.order)) + 1; }
@@ -198,8 +224,8 @@ export function parseAnchorProposal(raw: unknown, floors: number[], historical =
       const first = Math.min(...floors);
       let start = first;
       const chat = getContext()?.chat ?? [];
-      while (start > 0 && chat[start - 1]?.is_user) start--;
-      if (!Number.isInteger(c.evidenceFloor) || c.evidenceFloor < start || c.evidenceFloor > Math.max(...floors) || !msg?.is_user || msg.extra?.bbs_omit || !evidence || !msg.mes.includes(evidence)) throw new Error('USER态度更新缺少本次用户原话依据');
+      while (start > 0 && chat[start - 1]?.is_user && readableBody(chat[start - 1])) start--;
+      if (!Number.isInteger(c.evidenceFloor) || c.evidenceFloor < start || c.evidenceFloor > Math.max(...floors) || !msg?.is_user || !readableBody(msg) || !evidence || !msg.mes.includes(evidence)) throw new Error('USER态度更新缺少本次用户原话依据');
       source.push({ id: `input:${c.evidenceFloor}`, floor: c.evidenceFloor, text: msg.mes });
     }
     if (module === 'relationship_status' && key !== 'Date' && entry.value !== null && !entry.ref) throw new Error('长期关系变化缺少时间线引用');

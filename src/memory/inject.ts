@@ -22,6 +22,7 @@ import { pendingAiFloors } from './engine';
 import { compactTimeLabel, formatRange, latestStoryTime, splitTimeLabel, timeTagPrompt } from './timeTag';
 import { relativeTimeLabel, weekdayLabel, ageDisplay, calculateRelativeDays } from './timeRel';
 import { selectViewNodes, selectLifeDetailsForInjection, type ViewNode } from './select';
+import { readableBody } from './rawAccess';
 import { anchors, anchorText, syncAnchors } from './anchors';
 import { planView, showing } from './anchors/cognition';
 import type { LeafExtra, MemItem, MemLifeDetail, MemNpc, MemProtagonist, MemScene, MemSummary, SceneFocus } from './types';
@@ -77,6 +78,7 @@ function recentContextText(): string {
   const texts: string[] = [];
   for (let i = chat.length - 1; i >= 0 && texts.length < 6; i--) {
     const m = chat[i];
+    if (!readableBody(m)) continue;
     const mes = typeof m?.mes === 'string' ? m.mes.trim() : '';
     if (mes) texts.push(mes);
   }

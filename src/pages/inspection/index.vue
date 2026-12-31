@@ -139,6 +139,7 @@ function save() {
       <p class="bbs-field-hint">最近 100 次插件请求；返回响应、解析结果与写入结果分别记录。只有“摘要已写入”表示已生成楼层摘要。仅本次会话保存。</p>
       <article v-for="call in calls" :key="call.id" class="bbs-inspection-record">
         <strong :class="{ 'bbs-call-failed': call.status === '失败' }">{{ call.task }} · {{ call.outcome || (call.status === '成功' ? '已收到响应（未确认处理结果）' : call.status) }}</strong>
+        <div v-if="call.sources">{{ call.sources }}</div>
         <div>{{ call.channel }} · {{ call.model }}</div>
         <div v-if="call.responseModel">接口返回模型：{{ call.responseModel }}</div>
         <small>{{ new Date(call.at).toLocaleTimeString() }} · {{ (call.duration / 1000).toFixed(1) }} 秒</small>

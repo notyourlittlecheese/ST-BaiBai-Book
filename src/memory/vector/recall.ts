@@ -24,6 +24,7 @@ import { embedTexts, encodeFloat32Base64, rerankDocuments } from './embed';
 import { rewriteQuery } from './rewrite';
 import { ensureRecallIndex } from './index';
 import { currentBundleHashes, currentChatId, currentChatScope, currentVectorDb, recallScopes } from './scope';
+import { externallyHidden, readableBody } from '../rawAccess';
 import { isAiFloor, resolveKeepStart } from '../engine';
 import { cleanBody, compactTimeLabel, latestStoryTime, splitTimeLabel } from '../timeTag';
 import { relativeTimeLabel } from '../timeRel';
@@ -179,7 +180,7 @@ function buildRecallCacheKey(chat: STMessage[], cfg: typeof apiSettings.vector.r
 
   let userIdx = -1;
   for (let i = chat.length - 1; i >= 0; i--) {
-    if (chat[i]?.is_user) {
+    if (chat[i]?.is_user && readableBody(chat[i])) {
       userIdx = i;
       break;
     }
@@ -189,16 +190,35 @@ function buildRecallCacheKey(chat: STMessage[], cfg: typeof apiSettings.vector.r
   const userText = chat[userIdx]?.mes ?? '';
   let aiText = '';
   for (let i = userIdx - 1; i >= 0; i--) {
-    if (isAiFloor(chat[i])) {
+    if (isAiFloor(chat[i]) && readableBody(chat[i])) {
       aiText = chat[i]?.mes ?? '';
       break;
     }
   }
 
-  return `${chatId}|${userIdx}|${fnv1a(userText)}|${fnv1a(aiText)}|${recallParamFingerprint(cfg)}`;
+  return `${chatId}|${visibilityKey(chat)}|${userIdx}|${fnv1a(userText)}|${fnv1a(aiText)}|${recallParamFingerprint(cfg)}`;
+}
+
+// Hide plugins can change flags without triggering a message edit.
+function visibilityKey(chat: STMessage[]): string {
+  return fnv1a(chat.map(m => m?.extra?.bbs_omit ? 'x' : externallyHidden(m) ? 'h' : '.').join(''));
+}
+
+// Old indexes can still contain the full message. Keep the summary available.
+export function restrictRecallBodies(chat: STMessage[], hits: VecHit[], scope: string | null): VecHit[] {
+  const hidden = new Set<string>();
+  const omitted = new Set<string>();
+  for (const m of chat) {
+    if (readableBody(m)) continue;
+    const leaf = getLeaf(m);
+    if (leaf) (m.extra?.bbs_omit ? omitted : hidden).add(leaf.id);
+  }
+  return hits.filter(h => h.scope !== scope || !omitted.has(h.leafId)).map(h =>
+    h.scope === scope && hidden.has(h.leafId) ? { ...h, mesFull: null } : h);
 }
 
 let recalling = false;
+let recallEpoch = 0;
 
 /** 召回是否在当前聊天生效。 */
 function recallActiveHere(): boolean {
@@ -215,6 +235,7 @@ export function shouldRecallForType(type: string | undefined): boolean {
 
 /** 清空召回注入槽(降级/未命中/切聊天时)。 */
 export function clearRecallInjection(): void {
+  recallEpoch++;
   setRecallInjected('');
   getContext()?.setExtensionPrompt?.(RECALL_INJECT_KEY, '', IN_CHAT, recallInjectionDepth(), false, ROLE_SYSTEM, null);
 }
@@ -259,6 +280,9 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<string | un
   }
 
   recalling = true;
+  const epoch = recallEpoch;
+  const visibility = visibilityKey(chat);
+  const stale = () => epoch !== recallEpoch || getContext()?.chat !== chat || !recallActiveHere() || visibility !== visibilityKey(chat);
   try {
     // 开一次新调试快照(进入有效召回路径才记录,避免「功能未启用」时反复清空上次结果)
     resetRecallDebug();
@@ -266,10 +290,12 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<string | un
     // 召回前先补齐窗口外缺失的向量索引(载入老聊天/向量后开 → 旧叶子可能从未索引),
     // 否则这些旧剧情会直接漏召回。只阻塞窗口外,窗口内交给防抖增量。
     await ensureRecallIndex(signal);
+    if (stale()) { clearRecallInjection(); return; }
 
     // 1) 查询重写(强制启用,无降级):得多条 query 向量 + rerank 用的 query 文本。
     // 重写失败/无 query 会抛错 → 落到外层 catch,清空注入槽、结束本次召回。
     const { queryVectors, rerankQuery } = await resolveQueryVectors(signal);
+    if (stale()) { clearRecallInjection(); return; }
     if (!queryVectors.length) {
       setRecallStatus('未召回:查询重写未产出 query');
       clearRecallInjection();
@@ -284,11 +310,12 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<string | un
       excludeLeafIds: exclude,
       signal,
     });
-    const { results } = selection;
+    if (stale()) { clearRecallInjection(); return; }
+    const results = restrictRecallBodies(chat, selection.results, selfScope);
     const debugHit = (h: VecHit) => ({
       leafId: h.leafId, similarity: h.similarity, queryIndex: h.queryIndex,
       source: sourceLabel(h, selfScope), storyTime: compactTimeLabel((h.storyTime || '').trim()),
-      preview: previewOf(h.document || h.mesFull),
+      preview: previewOf(h.document),
     });
     setRecallCandidates(
       selection.pools.map(p => ({ queryIndex: p.queryIndex, status: p.status, hits: p.hits.map(debugHit) })),
@@ -318,6 +345,7 @@ export async function runVectorRecall(signal?: AbortSignal): Promise<string | un
     const ranked = await rerankCandidates(rerankQuery, results, signal);
 
     // 4) 分档 + 上限(now = 故事内最新时间,作相对时间参照点,对齐历史摘要注入)
+    if (stale()) { clearRecallInjection(); return; }
     const now = latestStoryTime(chat);
     const { text, tiers } = buildRecallText(ranked, cfg, selfScope, now);
     recordRerankDebug(ranked, tiers, selfScope);
@@ -434,7 +462,7 @@ function buildRecallText(
     if (seen.has(h.leafId)) continue;
 
     const isFull = h.rerankScore >= cfg.rerankThreshold && fullUsed < cfg.fullTextCount;
-    if (isFull) {
+    if (isFull && h.mesFull) {
       // 全文档优先发 mesFull(原文,过 cleanBody 清洗后已含内嵌起止时间),无则退 document
       const cleanFull = h.mesFull ? cleanBody(h.mesFull).trim() : '';
       const useMesFull = !!cleanFull;
@@ -445,7 +473,7 @@ function buildRecallText(
       fullUsed++;
       // mesFull 自带 (起始时间…)/(结束时间…),不再加 【】头避免时间重复;退到 document 时才补头
       fullChunks.push(fmtChunk(h, body, useMesFull, selfScope, now));
-    } else if (h.similarity >= cfg.embeddingThreshold) {
+    } else if (isFull || h.similarity >= cfg.embeddingThreshold) {
       const body = (h.document || '').trim();
       if (!body) continue;
       seen.add(h.leafId);

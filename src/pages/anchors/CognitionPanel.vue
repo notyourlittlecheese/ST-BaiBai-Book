@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue';
-import { anchors, manualEntry, policy, saveAnchors, setEntryPolicy, type Entry, type Control } from '@/memory/anchors';
+import { anchors, activeSources, replayEvents, moveThread, manualEntry, policy, saveAnchors, setEntryPolicy, type Entry, type Control } from '@/memory/anchors';
 import { defaults, entryFor, heading, keys, modes, person, planView, ruleLabels, type PlanMode } from '@/memory/anchors/cognition';
-import { memory } from '@/memory/store';
+import { editPlan } from '@/memory/apply';
+import type { MemPlan } from '@/memory/types';
+import { derivedMeta, memory } from '@/memory/store';
 import { refreshInjection } from '@/memory/inject';
 
 const props = defineProps<{ entries: Entry[]; busy: boolean }>();
@@ -12,8 +14,10 @@ const selected = ref('');
 const current = computed(() => config.value.people.find(p => p.name === selected.value) ?? config.value.people[0]);
 const adding = ref(false);
 const draft = ref<Partial<Entry>>();
+const targetActor = ref('');
 const editor = ref<HTMLElement[]>([]);
 async function edit(record: Partial<Entry>) {
+  targetActor.value = record.actor ?? '';
   draft.value = { ...record }; error.value = '';
   await nextTick();
   editor.value[0]?.scrollIntoView({ block: 'nearest' });
@@ -21,6 +25,31 @@ async function edit(record: Partial<Entry>) {
 const error = ref('');
 const removing = ref('');
 const plans = computed(() => memory.plans.filter(p => p.status === 'open'));
+const sourceFloors = computed(() => {
+  void derivedMeta.rev;
+  const map = new Map<string, number[]>();
+  for (const [id,event] of replayEvents(anchors.data, activeSources())) {
+    if (event.entry.module !== 'cognition') continue;
+    const floors = event.sources.map(s => s.floor).filter(n => n >= 0);
+    if (floors.length) map.set(id, [...new Set(floors)].sort((a,b) => a-b));
+  }
+  return map;
+});
+const planDraft = ref<MemPlan>();
+const planError = ref('');
+function savePlan() {
+  const p = planDraft.value;
+  if (!p || !p.content.trim()) return;
+  if (!plans.value.some(x => x.id === p.id) || !editPlan(p.id, {
+    content: p.content, createdTime: p.createdTime ?? '',
+    targetTime: p.kind === 'plan' ? p.targetTime ?? '' : undefined,
+  })) {
+    planError.value = '计划来源已变化，未保存。请重新打开原记录。';
+    return;
+  }
+  planDraft.value = undefined;
+  refreshInjection();
+}
 const records = (name: string) => props.entries.filter(e => e.module === 'cognition' && e.actor === name);
 const links = computed(() => props.entries.filter(e => e.module === 'long_term_timeline'));
 const save = () => { saveAnchors(); refreshInjection(); };
@@ -34,12 +63,17 @@ function change(e: Entry, control: Control, visible: boolean) {
 }
 function commit() {
   const edit = draft.value!;
-  const e = entryFor(edit);
+  const e = entryFor({ ...edit, actor: edit.key === 'thread' ? targetActor.value : edit.actor });
   if (!e) { error.value = '请填写内容。长期信息差还需填写私有主题。'; return; }
   if (!edit.id && props.entries.some(x => x.id === e.id)) { error.value = '该字段或主题已有记录，请编辑原记录。'; return; }
   if (edit.ref) e.ref = edit.ref;
   if (!edit.id) anchors.data.policies[e.id] = { visible: true, control: 'LOCKED' };
-  manualEntry(e); draft.value = undefined; refreshInjection();
+  if (edit.id && edit.id !== e.id) {
+    try { moveThread(edit.id, e); }
+    catch (err) { error.value = String(err); return; }
+  } else manualEntry(e);
+  selected.value = e.actor!;
+  draft.value = undefined; refreshInjection();
 }
 </script>
 <template>
@@ -74,7 +108,11 @@ function commit() {
           <article v-for="e in records(p.name)" :key="e.id">
             <strong>{{ heading(e) }}</strong>
             <p>{{ e.value }}</p>
-            <small>{{ [e.date,e.via].filter(Boolean).join(' · ') }} {{ anchors.data.events.filter(x=>x.entry.id===e.id).at(-1)?.sources.map(s=>'#'+s.floor).join(' ') }}</small>
+            <small>{{ [e.date,e.via].filter(Boolean).join(' · ') }}</small>
+            <details v-if="sourceFloors.has(e.id)" class="sources">
+              <summary>来源楼层（共 {{ sourceFloors.get(e.id)?.length }} 楼）</summary>
+              <small>{{ sourceFloors.get(e.id)?.map(n=>'#'+n).join(' ') }}</small>
+            </details>
             <div class="record-bar">
               <button type="button" @click="edit(e)">编辑</button>
               <details><summary>{{ e.mode === '未知' ? '私有' : policy(anchors.data,e).visible ? '显示' : '隐藏' }} · {{ {AUTO:'自动',LOCKED:'锁定',SUGGEST:'审核'}[policy(anchors.data,e).control] }} · 更多</summary>
@@ -95,6 +133,12 @@ function commit() {
             <legend>{{ p.name }} · {{ draft.id ? '编辑' : '新增' }}</legend>
             <select v-model="draft.key" :disabled="!!draft.id"><option v-for="(label,k) in keys" :key="k" :value="k">{{ label }}</option></select>
             <template v-if="draft.key==='thread'">
+              <label>归属人物
+                <select v-model="targetActor" aria-label="归属人物">
+                  <option v-for="actor in config.people" :key="actor.name" :value="actor.name">{{ actor.name }}</option>
+                </select>
+              </label>
+              <small v-if="draft.id && targetActor!==draft.actor">保存后移至{{ targetActor }}，原人物下不再保留这条记录。</small>
               <input v-model="draft.topic" placeholder="私有主题，同一事件用同一名称" :disabled="!!draft.id" maxlength="120">
               <select v-model="draft.mode" @change="draft.value==='未知' && (draft.value='')"><option v-for="m in modes" :key="m">{{ m }}</option></select>
             </template>
@@ -109,7 +153,21 @@ function commit() {
           <summary>计划显示 · {{ plans.length }} 项</summary>
           <p>自动按剧情日期判断。明确日程过日后移出正文待办，结果留给剧情决定。无日期计划保留为背景。这里不改变计划的结案状态。</p>
           <article v-for="p in plans" :key="p.id">
-            <p>{{ p.content }} {{ p.targetTime }}</p>
+            <fieldset v-if="planDraft && planDraft.id===p.id">
+              <legend>编辑{{ p.kind==='plan' ? '计划' : '悬念' }}</legend>
+              <textarea v-model="planDraft.content" rows="4" aria-label="计划或悬念内容" />
+              <label>建立时间<input v-model="planDraft.createdTime" placeholder="可留空"></label>
+              <label v-if="p.kind==='plan'">目标时间<input v-model="planDraft.targetTime" placeholder="可留空"></label>
+              <p role="alert" v-if="planError">{{ planError }}</p>
+              <div class="row">
+                <button type="button" :disabled="!planDraft.content.trim()" @click="savePlan">保存</button>
+                <button type="button" @click="planDraft=undefined">取消</button>
+              </div>
+            </fieldset>
+            <template v-else>
+              <p>{{ p.content }} {{ p.targetTime }}</p>
+              <button type="button" :disabled="!!planDraft" @click="planDraft={...p}; planError=''">编辑{{ p.kind==='plan' ? '计划' : '悬念' }}</button>
+            </template>
             <select :value="config.plans[p.id] || 'auto'" @change="config.plans[p.id]=($event.target as HTMLSelectElement).value as PlanMode; save()">
               <option value="auto">自动</option><option value="scheduled">单日日程</option><option value="background">长期背景</option><option value="active">保留待办</option>
             </select>
@@ -137,6 +195,7 @@ p { margin:6px 0; white-space:pre-wrap; }
 .row,label { display:flex; flex-wrap:wrap; gap:7px; align-items:center; margin:6px 0; }
 button,select,textarea,input:not([type=checkbox]) { box-sizing:border-box; max-width:100%; min-width:0; padding:8px; background:var(--bbs-surface-2); color:var(--bbs-ink); border:1px solid var(--bbs-line); border-radius:7px; }
 textarea { width:100%; }
+.sources small {display:block;max-height:10em;overflow:auto;line-height:1.8}
 .cog>fieldset {border:0;padding:0;margin:0;gap:4px}
 .actors,.record-bar {display:flex;align-items:start;flex-wrap:wrap;gap:6px}
 .actors {border-bottom:1px solid var(--bbs-line)}

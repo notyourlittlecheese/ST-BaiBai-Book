@@ -17,6 +17,7 @@ import type { STMessage } from '@/st/context';
 import { getContext } from '@/st/context';
 import { apiSettings, resolveVectorModel } from '@/api/settings';
 import { deriveMemory, getLeaf, leafValid } from '../apply';
+import { readableBody } from '../rawAccess';
 import { resolveKeepStart } from '../engine';
 import { renderHistoryNodes, selectHistoryNodesBefore } from '../inject';
 import { fmtItems, fmtNpcs, fmtPlans, fmtProtagonist, JAILBREAK_PROMPT, QUERY_REWRITE_SYSTEM, QUERY_REWRITE_TAIL } from '../prompts';
@@ -76,7 +77,7 @@ function buildStateSnapshot(chat: STMessage[], upTo: number): string {
  */
 function findSnapshotCut(chat: STMessage[], windowStart: number): number {
   for (let i = windowStart; i < chat.length; i++) {
-    if (chat[i]?.extra?.bbs_omit) continue;
+    if (!readableBody(chat[i])) continue;
     if (!leafValid(chat[i])) return i;
   }
   return chat.length;
@@ -91,7 +92,7 @@ function findSnapshotCut(chat: STMessage[], windowStart: number): number {
  *  - 状态快照不独立成 system,而是**拼进对话消息正文**(放在 cut 点前一条之后、洞楼之前),
  *    保持中间无 system,从而兼容「system 只能在开头」的渠道。
  */
-function buildMessages(chat: STMessage[]): ChatMsg[] {
+export function buildMessages(chat: STMessage[]): ChatMsg[] {
   const windowStart = resolveKeepStart(chat);
   const cut = findSnapshotCut(chat, windowStart);
 
@@ -112,7 +113,7 @@ function buildMessages(chat: STMessage[]): ChatMsg[] {
   for (let i = windowStart; i < chat.length; i++) {
     const m = chat[i];
     if (!m) continue;
-    if (m.extra?.bbs_omit) continue;
+    if (!readableBody(m)) continue;
     if (m.is_system && m.extra?.type) continue; // 原生系统楼跳过
     const text = cleanFloor(m);
     if (!text) continue;

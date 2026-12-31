@@ -4,6 +4,10 @@ import { handleGenerationIntercept, cancelCurrentSummary, omitHiddenTail, batchB
 import { apiSettings } from '@/api/settings';
 import { memory, recomputeDerived } from './store';
 import { getLeaf } from './apply';
+import { buildMessages } from './vector/rewrite';
+import { restrictRecallBodies } from './vector/recall';
+import { buildHistoryInjectionText } from './inject';
+import { anchors, syncAnchors } from './anchors';
 import { apiActivity } from '@/api/activity';
 
 function setup(mode = 'strict') {
@@ -53,6 +57,77 @@ describe('real automatic summary pipeline', () => {
     expect(ctx.generateRaw).toHaveBeenCalledTimes(1);
     expect(apiActivity[0].status).toBe('失败');
     expect(apiActivity[0].outcome).toContain('解析失败');
+  });
+  it.each(['strict','range'])('isolates #887 from hidden and omitted side stories (%s)', async mode => {
+    const ctx = setup(mode);
+    syncAnchors();
+    anchors.data.enabled = true;
+    const chat = ctx.chat;
+    chat.length = 1;
+    for (let i = 1; i <= 885; i++) chat.push({ mes:'old-story-' + i, is_user:false, is_system:true, extra:{bbs_omit:true} });
+    chat[827] = { is_user:true, is_system:true, mes:'old-request-827' };
+    chat[884] = { is_user:true, is_system:true, mes:'old-request-884' };
+    chat[885] = { is_user:false, mes:'old-reply-885', extra:{bbs_omit:true} };
+    chat.push({is_user:true,mes:'current-user'}, {is_user:false,mes:'current-reply'}, {is_user:true,mes:'next-turn'});
+    if (mode === 'range') ctx.generateRaw.mockResolvedValue(JSON.stringify({floors:[{summary:'本轮'}]}));
+    expect(await handleGenerationIntercept('normal',vi.fn())).toBe(false);
+    expect(ctx.generateRaw).toHaveBeenCalledTimes(1);
+    const payload = JSON.stringify(ctx.generateRaw.mock.calls[0]);
+    expect(payload).not.toMatch(/old-request|old-reply|old-story|next-turn/);
+    expect(payload.match(/current-user/g)).toHaveLength(1);
+    expect(payload).toContain('current-reply');
+    expect(payload).toContain('#887');
+    expect(payload).toContain('当前任务实际来源楼号：[887]');
+    expect(apiActivity[0].sources).toContain('目标 #887 · 关联用户楼 #886');
+  });
+  it('stops even at an omitted reply following a visible user request', async () => {
+    const ctx = setup();
+    ctx.chat.splice(1,0,{ is_user:true,mes:'unrelated' },{ is_user:false,mes:'old',extra:{bbs_omit:true} });
+    await handleGenerationIntercept('normal', vi.fn());
+    expect(JSON.stringify(ctx.generateRaw.mock.calls)).not.toContain('unrelated');
+  });
+  it('excludes a hidden user message adjacent to the target; keeps BBS-managed context', async () => {
+    const ctx = setup();
+    ctx.chat[1].is_system = true;
+    ctx.chat.splice(2,0,{is_user:true,mes:'managed',is_system:true,extra:{bbs_hidden:true}});
+    await handleGenerationIntercept('normal', vi.fn());
+    const body = JSON.stringify(ctx.generateRaw.mock.calls);
+    expect(body).not.toContain('去图书馆。');
+    expect(body).toContain('managed');
+  });
+  it('does not backfill hidden holes, but preserves their existing history and excludes raw vector text', async () => {
+    const ctx = setup();
+    ctx.chat[0].is_system = true;
+    ctx.chat[1].is_system = true;
+    ctx.chat[2].is_system = true;
+    ctx.chat.push({is_user:false, mes:'可见楼',extra:{bbs_leaf:{id:'now',text:'可见摘要',delta:{},createdAt:2,v:1}}});
+    expect(await handleGenerationIntercept('normal',vi.fn())).toBe(false);
+    await batchBackfill({floors:[2]});
+    expect(ctx.generateRaw).not.toHaveBeenCalled();
+    expect(buildHistoryInjectionText()).toContain('在家');
+    expect(JSON.stringify(buildMessages(ctx.chat))).not.toMatch(/我在家。|去图书馆。|蓝色外套/);
+    const hit = {leafId:'old', scope:'self', mesFull:'我在家。', document:'在家', msgIndex:0, storyTime:null, similarity:1, queryIndex:0};
+    expect(restrictRecallBodies(ctx.chat,[hit],'self')[0]).toMatchObject({mesFull:null,document:'在家'});
+    ctx.chat[0].extra.bbs_hidden=true;
+    expect(restrictRecallBodies(ctx.chat,[hit],'self')[0].mesFull).toBe('我在家。');
+  });
+  it('does not commit a late response after the source is hidden', async () => {
+    const ctx = setup();
+    ctx.generateRaw.mockImplementation(async () => {
+      ctx.chat[2].is_system = true;
+      return JSON.stringify({summary:'不可写入'});
+    });
+    expect(await handleGenerationIntercept('normal', vi.fn())).toBe(true);
+    expect(getLeaf(ctx.chat[2])).toBeUndefined();
+    expect(apiActivity[0].status).toBe('已取消');
+  });
+  it('does not retry a request once the associated user input is hidden', async () => {
+    const ctx = setup();
+    apiSettings.summaryMaxRetries = 2;
+    ctx.generateRaw.mockImplementation(async () => { ctx.chat[1].is_system = true; throw Error('timeout'); });
+    expect(await handleGenerationIntercept('normal',vi.fn())).toBe(true);
+    expect(ctx.generateRaw).toHaveBeenCalledTimes(1);
+    expect(getLeaf(ctx.chat[2])).toBeUndefined();
   });
   it('hidden unsummarized tail is omitted without removing valid history', async () => {
     const ctx = setup();

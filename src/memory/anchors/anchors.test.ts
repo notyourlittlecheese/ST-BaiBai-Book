@@ -1,5 +1,5 @@
-import { person, planView } from './cognition';
-import { cognitionMergeRule } from './index';
+import { entryFor, person, planView } from './cognition';
+import { cognitionMergeRule, moveThread, policy } from './index';
 import { buildStateInjectionText } from '../inject';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/memory/vector', () => ({ scheduleVectorIndex: vi.fn() }));
@@ -81,6 +81,21 @@ describe('character perspective and independent progress', () => {
     expect(anchorEntries()).toHaveLength(1);
     expect(anchorText()).toContain('到了纽约');
     expect(anchorText()).not.toMatch(/私密聚餐|波士顿/);
+  });
+  it('moves a private topic with sources and permissions, rejecting conflicts', () => {
+    setup(); const cfg = anchors.data.cognition!;
+    cfg.enabled = true;
+    cfg.people.push(person('NPC'), person('B'));
+    receiveAnchors({changes:[change,{...change,actor:'B'}]}, [1]); settlePending(true);
+    const old = anchorEntries().find(e => e.actor === 'C')!;
+    setEntryPolicy(old, 'LOCKED', false);
+    expect(() => moveThread(old.id,entryFor({...old,actor:'B'})!)).toThrow('同名');
+    const next = entryFor({...old,actor:'NPC'})!;
+    moveThread(old.id,next);
+    expect(anchorEntries().map(e=>e.actor)).toEqual(['B','NPC']);
+    expect(policy(anchors.data,next)).toEqual({visible:false,control:'LOCKED'});
+    expect(anchors.data.events.at(-1)?.sources[0].floor).toBe(1);
+    expect(anchorText()).not.toContain(change.topic);
   });
   it('keeps a locked thread private across a proposed disclosure', () => {
     setup(); anchors.data.cognition!.enabled = true;
